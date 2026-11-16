@@ -240,7 +240,12 @@ export const updateOutdatedNodeData = (newComponentNodeData, existingComponentNo
     if (existingComponentNodeData.inputs) {
         for (const key in existingComponentNodeData.inputs) {
             if (key in initNewComponentNodeData.inputs) {
-                initNewComponentNodeData.inputs[key] = existingComponentNodeData.inputs[key]
+                let value = existingComponentNodeData.inputs[key]
+                const anchor = initNewComponentNodeData.inputAnchors?.find((inputAnchor) => inputAnchor.name === key)
+                if (anchor?.list && value != null && value !== '' && !Array.isArray(value)) {
+                    value = [value]
+                }
+                initNewComponentNodeData.inputs[key] = value
             }
         }
     }

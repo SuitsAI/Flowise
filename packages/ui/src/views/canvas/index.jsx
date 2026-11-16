@@ -149,7 +149,8 @@ const Canvas = () => {
                     const inputParam = node.data.inputParams.find((param) => param.name === targetInput)
 
                     if (inputAnchor && inputAnchor.list) {
-                        const newValues = node.data.inputs[targetInput] || []
+                        const existingValues = node.data.inputs[targetInput]
+                        const newValues = Array.isArray(existingValues) ? existingValues : existingValues ? [existingValues] : []
                         if (targetInput === 'tools') {
                             rearrangeToolsOrdering(newValues, sourceNodeId)
                         } else {

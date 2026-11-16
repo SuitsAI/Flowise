@@ -159,7 +159,8 @@ export const ReactFlowContext = ({ children }) => {
                         const inputParam = node.data.inputParams.find((param) => param.name === targetInput)
 
                         if (inputAnchor && inputAnchor.list) {
-                            const values = node.data.inputs[targetInput] || []
+                            const existingValues = node.data.inputs[targetInput] || []
+                            const values = Array.isArray(existingValues) ? existingValues : [existingValues]
                             const instanceRef = getNodeInstanceVariable(sourceNodeId)
                             value = values.filter((item) => item !== instanceRef)
                         } else if (inputParam && inputParam.acceptVariable) {
