@@ -723,7 +723,7 @@ export const NodeExecutionDetails = ({ data, label, status, metadata, isPublic, 
                                     <Box sx={{ mt: 2, mb: 1 }}>
                                         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                                             {message.additional_kwargs.artifacts.map((artifact, artifactIndex) => {
-                                                if (artifact.type === 'png' || artifact.type === 'jpeg') {
+                                                if (artifact.type === 'png' || artifact.type === 'jpeg' || artifact.type === 'gif') {
                                                     return (
                                                         <Card
                                                             key={`artifact-${artifactIndex}`}
@@ -982,7 +982,7 @@ export const NodeExecutionDetails = ({ data, label, status, metadata, isPublic, 
                                 <Box sx={{ mt: 2, mb: 1 }}>
                                     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                                         {data.output.artifacts.map((artifact, artifactIndex) => {
-                                            if (artifact.type === 'png' || artifact.type === 'jpeg' || artifact.type === 'jpg') {
+                                            if (artifact.type === 'png' || artifact.type === 'jpeg' || artifact.type === 'jpg' || artifact.type === 'gif') {
                                                 return (
                                                     <Card
                                                         key={`artifact-${artifactIndex}`}

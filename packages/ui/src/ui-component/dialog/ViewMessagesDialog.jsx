@@ -397,7 +397,7 @@ const ViewMessagesDialog = ({ show, dialogProps, onCancel }) => {
             if (chatmsg.artifacts) {
                 msg.artifacts = chatmsg.artifacts
                 msg.artifacts.forEach((artifact) => {
-                    if (artifact.type === 'png' || artifact.type === 'jpeg') {
+                    if (artifact.type === 'png' || artifact.type === 'jpeg' || artifact.type === 'gif') {
                         artifact.data = `${baseURL}/api/v1/get-upload-file?chatflowId=${chatmsg.chatflowid}&chatId=${
                             chatmsg.chatId
                         }&fileName=${artifact.data.replace('FILE-STORAGE::', '')}`
@@ -552,7 +552,7 @@ const ViewMessagesDialog = ({ show, dialogProps, onCancel }) => {
             if (chatmsg.artifacts) {
                 obj.artifacts = chatmsg.artifacts
                 obj.artifacts.forEach((artifact) => {
-                    if (artifact.type === 'png' || artifact.type === 'jpeg') {
+                    if (artifact.type === 'png' || artifact.type === 'jpeg' || artifact.type === 'gif') {
                         artifact.data = `${baseURL}/api/v1/get-upload-file?chatflowId=${chatmsg.chatflowid}&chatId=${
                             chatmsg.chatId
                         }&fileName=${artifact.data.replace('FILE-STORAGE::', '')}`
@@ -829,7 +829,7 @@ const ViewMessagesDialog = ({ show, dialogProps, onCancel }) => {
         const newArtifacts = cloneDeep(artifacts)
         for (let i = 0; i < newArtifacts.length; i++) {
             const artifact = newArtifacts[i]
-            if (artifact && (artifact.type === 'png' || artifact.type === 'jpeg')) {
+            if (artifact && (artifact.type === 'png' || artifact.type === 'jpeg' || artifact.type === 'gif')) {
                 const data = artifact.data
                 newArtifacts[i].data = `${baseURL}/api/v1/get-upload-file?chatflowId=${
                     dialogProps.chatflow.id
@@ -840,7 +840,7 @@ const ViewMessagesDialog = ({ show, dialogProps, onCancel }) => {
     }
 
     const renderArtifacts = (item, index, isAgentReasoning) => {
-        if (item.type === 'png' || item.type === 'jpeg') {
+        if (item.type === 'png' || item.type === 'jpeg' || item.type === 'gif') {
             return (
                 <Card
                     key={index}

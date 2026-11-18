@@ -24,7 +24,7 @@ class ChatOpenAI_ChatModels implements INode {
     constructor() {
         this.label = 'ChatOpenAI'
         this.name = 'chatOpenAI'
-        this.version = 8.6
+        this.version = 8.7
         this.type = 'ChatOpenAI'
         this.icon = 'openai.svg'
         this.category = 'Chat Models'
@@ -253,11 +253,13 @@ class ChatOpenAI_ChatModels implements INode {
                 label: 'Image Format',
                 name: 'imageOutputFormat',
                 type: 'options',
-                description: 'png and jpeg render in chat. webp is returned as a file. Use png or webp for transparent backgrounds.',
+                description:
+                    'png and jpeg render in chat. webp is returned as a file. GIF creates an animation on GPT Image 2.6 and does not stream partial images. Use png or webp for transparent backgrounds.',
                 options: [
                     { label: 'PNG', name: 'png' },
                     { label: 'JPEG', name: 'jpeg' },
-                    { label: 'WebP', name: 'webp' }
+                    { label: 'WebP', name: 'webp' },
+                    { label: 'GIF', name: 'gif' }
                 ],
                 default: 'png',
                 optional: true,
@@ -281,6 +283,35 @@ class ChatOpenAI_ChatModels implements INode {
                 additionalParams: true,
                 show: {
                     allowImageGeneration: true
+                }
+            },
+            {
+                label: 'GIF Frame Count',
+                name: 'gifFrameCount',
+                type: 'number',
+                step: 1,
+                default: 9,
+                description: 'Number of frames in the animation, from 2 to 16. Only used when Image Format is GIF. Default is 9.',
+                optional: true,
+                additionalParams: true,
+                show: {
+                    allowImageGeneration: true,
+                    imageOutputFormat: 'gif'
+                }
+            },
+            {
+                label: 'GIF Frame Duration (ms)',
+                name: 'gifFrameDurationMs',
+                type: 'number',
+                step: 10,
+                default: 200,
+                description:
+                    'How long each frame stays on screen, from 20 to 2000 milliseconds. Rounded to the nearest 10ms. Only used when Image Format is GIF. Default is 200.',
+                optional: true,
+                additionalParams: true,
+                show: {
+                    allowImageGeneration: true,
+                    imageOutputFormat: 'gif'
                 }
             },
             {
@@ -408,7 +439,9 @@ class ChatOpenAI_ChatModels implements INode {
         const presencePenalty = nodeData.inputs?.presencePenalty as string
         const timeout = nodeData.inputs?.timeout as string
         const stopSequence = nodeData.inputs?.stopSequence as string
-        const streaming = nodeData.inputs?.streaming as boolean
+        const imageOutputFormatForStream = nodeData.inputs?.imageOutputFormat as string
+        const gifOutput = nodeData.inputs?.allowImageGeneration === true && imageOutputFormatForStream === 'gif'
+        const streaming = gifOutput ? false : (nodeData.inputs?.streaming as boolean)
         const strictToolCalling = nodeData.inputs?.strictToolCalling as boolean
         const basePath = nodeData.inputs?.basepath as string
         const proxyUrl = nodeData.inputs?.proxyUrl as string
@@ -427,6 +460,8 @@ class ChatOpenAI_ChatModels implements INode {
         const imageOutputFormat = nodeData.inputs?.imageOutputFormat as string
         const imageBackground = nodeData.inputs?.imageBackground as string
         const imageOutputCompression = nodeData.inputs?.imageOutputCompression as string
+        const gifFrameCount = nodeData.inputs?.gifFrameCount as string
+        const gifFrameDurationMs = nodeData.inputs?.gifFrameDurationMs as string
 
         if (nodeData.inputs?.credentialId) {
             nodeData.credential = nodeData.inputs?.credentialId
@@ -521,6 +556,14 @@ class ChatOpenAI_ChatModels implements INode {
                 imageOutputCompression !== undefined && imageOutputCompression !== null && String(imageOutputCompression).trim() !== ''
                     ? parseInt(String(imageOutputCompression), 10)
                     : undefined
+            const frameCount =
+                gifFrameCount !== undefined && gifFrameCount !== null && String(gifFrameCount).trim() !== ''
+                    ? parseInt(String(gifFrameCount), 10)
+                    : undefined
+            const frameDurationMs =
+                gifFrameDurationMs !== undefined && gifFrameDurationMs !== null && String(gifFrameDurationMs).trim() !== ''
+                    ? parseInt(String(gifFrameDurationMs), 10)
+                    : undefined
             model.setImageGenerationTool(
                 buildImageGenerationTool({
                     model: imageGenerationModel,
@@ -528,7 +571,9 @@ class ChatOpenAI_ChatModels implements INode {
                     quality: imageQuality,
                     outputFormat: imageOutputFormat,
                     background: imageBackground,
-                    outputCompression: compression
+                    outputCompression: compression,
+                    frameCount,
+                    frameDurationMs
                 })
             )
             model.setFlowContext({

@@ -8,6 +8,10 @@ export interface OpenAIImageGenerationConfig {
     outputFormat?: string
     background?: string
     outputCompression?: number
+    /** 2–16. Only sent when output format is gif. Defaults to 9. */
+    frameCount?: number
+    /** 20–2000, rounded to 10ms. Only sent when output format is gif. Defaults to 200. */
+    frameDurationMs?: number
 }
 
 export interface OpenAIImageFlowContext {
@@ -30,7 +34,7 @@ export function buildImageGenerationTool(config: OpenAIImageGenerationConfig): R
     if (config.size) tool.size = config.size
     if (config.quality) tool.quality = config.quality
     if (config.outputFormat) tool.output_format = config.outputFormat
-    if (config.background) tool.background = config.background
+    if (config.background && config.outputFormat !== 'gif') tool.background = config.background
     if (
         config.outputCompression !== undefined &&
         !Number.isNaN(config.outputCompression) &&
@@ -38,7 +42,24 @@ export function buildImageGenerationTool(config: OpenAIImageGenerationConfig): R
     ) {
         tool.output_compression = config.outputCompression
     }
+    if (config.outputFormat === 'gif') {
+        // GIF cannot stream or return partial images. Frame fields are ignored for other formats.
+        tool.partial_images = 0
+        tool.frame_count = clampFrameCount(config.frameCount)
+        tool.frame_duration_ms = clampFrameDuration(config.frameDurationMs)
+    }
     return tool
+}
+
+function clampFrameCount(value: number | undefined): number {
+    if (value === undefined || Number.isNaN(value)) return 9
+    return Math.min(16, Math.max(2, Math.round(value)))
+}
+
+function clampFrameDuration(value: number | undefined): number {
+    if (value === undefined || Number.isNaN(value)) return 200
+    const rounded = Math.round(value / 10) * 10
+    return Math.min(2000, Math.max(20, rounded))
 }
 
 export function isImageGenerationTool(tool: unknown): boolean {
@@ -54,9 +75,18 @@ function artifactTypeForFormat(format: string): { extension: string; mimeType: s
         return { extension: 'webp', mimeType: 'image/webp', artifactType: 'file' }
     }
     if (normalized === 'gif') {
-        return { extension: 'gif', mimeType: 'image/gif', artifactType: 'file' }
+        return { extension: 'gif', mimeType: 'image/gif', artifactType: 'gif' }
+    }
+    if (normalized === 'svg') {
+        return { extension: 'svg', mimeType: 'image/svg+xml', artifactType: 'file' }
     }
     return { extension: 'png', mimeType: 'image/png', artifactType: 'png' }
+}
+
+function resolveOutputFormat(declared: string | undefined, imageData: Buffer): string {
+    if (imageData.length >= 6 && imageData.subarray(0, 6).toString('ascii').startsWith('GIF')) return 'gif'
+    if (declared) return declared
+    return 'png'
 }
 
 function imageCallsFromMessage(message: BaseMessage): Array<Record<string, any>> {
@@ -119,12 +149,11 @@ export async function attachImageGenerationArtifacts(
         if (id) seen.add(id)
         seen.add(resultKey)
 
-        const format = typeof item.output_format === 'string' ? item.output_format : 'png'
-        const { extension, mimeType, artifactType } = artifactTypeForFormat(format)
-        const filename = `generated_image_${Date.now()}.${extension}`
-
         try {
             const imageData = Buffer.from(result, 'base64')
+            const declared = typeof item.output_format === 'string' ? item.output_format : undefined
+            const { extension, mimeType, artifactType } = artifactTypeForFormat(resolveOutputFormat(declared, imageData))
+            const filename = `generated_image_${Date.now()}.${extension}`
             if (context?.chatflowid && context.orgId && context.chatId) {
                 const { path } = await addSingleFileToStorage(
                     mimeType,
