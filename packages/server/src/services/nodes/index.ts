@@ -140,8 +140,7 @@ const executeCustomFunction = async (requestBody: any, workspaceId?: string, org
         const job = await predictionQueue.addJob(omit(executeData, OMIT_QUEUE_JOB_DATA))
         logger.debug(`[server]: Execute Custom Function Job added to queue by ${orgId}: ${job.id}`)
 
-        const queueEvents = predictionQueue.getQueueEvents()
-        const result = await job.waitUntilFinished(queueEvents)
+        const result = await predictionQueue.waitForJob(job)
         if (!result) {
             throw new Error('Failed to execute custom function')
         }

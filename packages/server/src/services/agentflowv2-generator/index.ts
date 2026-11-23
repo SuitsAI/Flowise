@@ -209,8 +209,7 @@ const generateAgentflowv2 = async (question: string, selectedChatModel: Record<s
                 isAgentFlowGenerator: true
             })
             logger.debug(`[server]: Generated Agentflowv2 Job added to queue: ${job.id}`)
-            const queueEvents = predictionQueue.getQueueEvents()
-            response = await job.waitUntilFinished(queueEvents)
+            response = await predictionQueue.waitForJob(job)
         } else {
             response = await generateAgentflowv2_json(
                 { prompt, componentNodes: getRunningExpressApp().nodesPool.componentNodes, toolNodes, selectedChatModel },

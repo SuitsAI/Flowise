@@ -8,6 +8,7 @@ const QUEUE_REDIS_EVENT_STREAM_MAX_LEN = process.env.QUEUE_REDIS_EVENT_STREAM_MA
 const WORKER_CONCURRENCY = process.env.WORKER_CONCURRENCY ? parseInt(process.env.WORKER_CONCURRENCY) : 100000
 const REMOVE_ON_AGE = process.env.REMOVE_ON_AGE ? parseInt(process.env.REMOVE_ON_AGE) : -1
 const REMOVE_ON_COUNT = process.env.REMOVE_ON_COUNT ? parseInt(process.env.REMOVE_ON_COUNT) : -1
+const QUEUE_JOB_POLL_INTERVAL_MS = process.env.QUEUE_JOB_POLL_INTERVAL_MS ? parseInt(process.env.QUEUE_JOB_POLL_INTERVAL_MS) : 5000
 
 export abstract class BaseQueue {
     protected queue: Queue
@@ -123,6 +124,64 @@ export abstract class BaseQueue {
 
     public getQueueEvents(): QueueEvents {
         return this.queueEvents
+    }
+
+    /**
+     * Resolves with the job's return value. Unlike job.waitUntilFinished, it also polls the job state,
+     * because QueueEvents can miss the completion event when its Redis stream connection drops.
+     */
+    public async waitForJob(job: Job): Promise<any> {
+        const jobId = job.id as string
+        const completedEvent = `completed:${jobId}`
+        const failedEvent = `failed:${jobId}`
+        let settled = false
+        let timer: NodeJS.Timeout | undefined
+        let onCompleted: (args: { returnvalue: any }) => void = () => undefined
+        let onFailed: (args: { failedReason: string }) => void = () => undefined
+
+        try {
+            return await new Promise((resolve, reject) => {
+                const finish = (fn: () => void) => {
+                    if (settled) return
+                    settled = true
+                    fn()
+                }
+                onCompleted = ({ returnvalue }) => finish(() => resolve(returnvalue))
+                onFailed = ({ failedReason }) => finish(() => reject(new Error(failedReason)))
+                this.queueEvents.on(completedEvent as any, onCompleted)
+                this.queueEvents.on(failedEvent as any, onFailed)
+
+                const poll = async () => {
+                    if (settled) return
+                    try {
+                        const state = await this.queue.getJobState(jobId)
+                        if (state === 'completed') {
+                            const finishedJob = await Job.fromId(this.queue, jobId)
+                            if (finishedJob && !settled) {
+                                logger.warn(`[BaseQueue] Job ${jobId} in ${this.queue.name} completed without a completion event`)
+                            }
+                            return finish(() => resolve(finishedJob?.returnvalue))
+                        }
+                        if (state === 'failed') {
+                            const failedJob = await Job.fromId(this.queue, jobId)
+                            return finish(() => reject(new Error(failedJob?.failedReason || `Job ${jobId} failed`)))
+                        }
+                        if (state === 'unknown') {
+                            return finish(() => reject(new Error(`Job ${jobId} no longer exists in ${this.queue.name}`)))
+                        }
+                    } catch (error) {
+                        logger.warn(`[BaseQueue] Failed to poll job ${jobId} in ${this.queue.name}:`, { error })
+                    }
+                    if (!settled) timer = setTimeout(poll, QUEUE_JOB_POLL_INTERVAL_MS)
+                }
+                void poll()
+            })
+        } finally {
+            settled = true
+            clearTimeout(timer)
+            this.queueEvents.removeListener(completedEvent as any, onCompleted)
+            this.queueEvents.removeListener(failedEvent as any, onFailed)
+        }
     }
 
     public async clearQueue(): Promise<void> {

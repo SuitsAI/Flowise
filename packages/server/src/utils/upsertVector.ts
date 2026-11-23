@@ -304,8 +304,7 @@ export const upsertVector = async (req: Request, isInternal: boolean = false) =>
             const job = await upsertQueue.addJob(omit(executeData, OMIT_QUEUE_JOB_DATA))
             logger.debug(`[server]: [${orgId}]: Job added to queue: ${job.id}`)
 
-            const queueEvents = upsertQueue.getQueueEvents()
-            const result = await job.waitUntilFinished(queueEvents)
+            const result = await upsertQueue.waitForJob(job)
 
             if (!result) {
                 throw new Error('Job execution failed')

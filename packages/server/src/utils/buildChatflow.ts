@@ -1162,8 +1162,7 @@ export const utilBuildChatflow = async (req: Request, isInternal: boolean = fals
             const job = await predictionQueue.addJob(omit(executeData, OMIT_QUEUE_JOB_DATA))
             logger.debug(`[server]: [${orgId}/${chatflow.id}/${chatId}]: Job added to queue: ${job.id}`)
 
-            const queueEvents = predictionQueue.getQueueEvents()
-            const result = await job.waitUntilFinished(queueEvents)
+            const result = await predictionQueue.waitForJob(job)
             appServer.abortControllerPool.remove(abortControllerId)
             if (!result) {
                 throw new Error('Job execution failed')
