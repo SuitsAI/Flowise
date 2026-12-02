@@ -1,4 +1,4 @@
-import { ICommonObject, INode, INodeData, INodeParams } from '../../../src/Interface'
+import { ICommonObject, INode, INodeData, INodeOptionsValue, INodeParams } from '../../../src/Interface'
 import {
     getBaseClasses,
     getCredentialData,
@@ -7,7 +7,7 @@ import {
     parseWithTypeConversion
 } from '../../../src/utils'
 import { StructuredTool, ToolInputParsingException, ToolParams } from '@langchain/core/tools'
-import { Sandbox } from '@e2b/code-interpreter'
+import { Sandbox, Template, TemplateInfo } from '@e2b/code-interpreter'
 import { z } from 'zod'
 import { addSingleFileToStorage } from '../../../src/storageUtils'
 import { CallbackManager, CallbackManagerForToolRun, Callbacks, parseCallbackConfigArg } from '@langchain/core/callbacks/manager'
@@ -26,6 +26,48 @@ Save generated files (e.g. plots, CSVs) to the /generated directory so they can 
 const NAME = 'code_interpreter'
 
 const GENERATED_DIR = '/generated'
+
+/** Default template shipped with the Code Interpreter SDK. */
+const DEFAULT_TEMPLATE = 'code-interpreter-v1'
+
+async function listE2BTemplates(apiKey: string): Promise<TemplateInfo[]> {
+    const templates: TemplateInfo[] = []
+    const paginator = Template.list({ apiKey, limit: 100 })
+    while (paginator.hasNext) {
+        templates.push(...(await paginator.nextItems()))
+    }
+    return templates
+}
+
+function toTemplateOptions(templates: TemplateInfo[]): INodeOptionsValue[] {
+    const options: INodeOptionsValue[] = []
+    const seen = new Set<string>()
+
+    for (const template of templates) {
+        const id = template.templateId
+        const labels = (template.names ?? []).filter((name) => !!name)
+        const values = labels.length > 0 ? labels : [id]
+        for (const value of values) {
+            if (seen.has(value)) continue
+            seen.add(value)
+            options.push({
+                label: value,
+                name: value,
+                description: id !== value ? id : template.description
+            })
+        }
+    }
+
+    if (!seen.has(DEFAULT_TEMPLATE)) {
+        options.push({
+            label: DEFAULT_TEMPLATE,
+            name: DEFAULT_TEMPLATE,
+            description: 'Default code interpreter template'
+        })
+    }
+
+    return options.sort((a, b) => a.label.localeCompare(b.label))
+}
 
 const EXT_TO_MIME: Record<string, string> = {
     '.png': 'image/png',
@@ -61,11 +103,12 @@ class Code_Interpreter_Tools implements INode {
     inputs: INodeParams[]
     badge: string
     credential: INodeParams
+    loadMethods: INode['loadMethods']
 
     constructor() {
         this.label = 'Code Interpreter by E2B'
         this.name = 'codeInterpreterE2B'
-        this.version = 1.0
+        this.version = 1.1
         this.type = 'CodeInterpreter'
         this.icon = 'e2b.png'
         this.category = 'Tools'
@@ -103,6 +146,18 @@ class Code_Interpreter_Tools implements INode {
                 optional: true
             },
             {
+                label: 'Template',
+                name: 'template',
+                type: 'asyncOptions',
+                loadMethod: 'listTemplates',
+                freeSolo: true,
+                refresh: true,
+                default: DEFAULT_TEMPLATE,
+                optional: true,
+                description:
+                    'E2B template name or ID from your project. The dropdown loads every template on the connected E2B account, and you can type a name or ID that is not listed. Code execution needs a template that includes the code interpreter (code-interpreter-v1, or one built from it). Ignored when Sandbox ID is set.'
+            },
+            {
                 label: 'Sandbox ID',
                 name: 'sandboxId',
                 type: 'string',
@@ -112,12 +167,25 @@ class Code_Interpreter_Tools implements INode {
                 additionalParams: true
             }
         ]
+        this.loadMethods = {
+            async listTemplates(nodeData: INodeData, options?: ICommonObject): Promise<INodeOptionsValue[]> {
+                try {
+                    const credentialData = await getCredentialData(nodeData.credential ?? '', options ?? {})
+                    const e2bApiKey = getCredentialParam('e2bApiKey', credentialData, nodeData)
+                    if (!e2bApiKey) return toTemplateOptions([])
+                    return toTemplateOptions(await listE2BTemplates(e2bApiKey))
+                } catch {
+                    return toTemplateOptions([])
+                }
+            }
+        }
     }
 
     async init(nodeData: INodeData, _: string, options: ICommonObject): Promise<any> {
         const toolDesc = nodeData.inputs?.toolDesc as string
         const toolName = nodeData.inputs?.toolName as string
         const sandboxId = nodeData.inputs?.sandboxId as string
+        const template = ((nodeData.inputs?.template as string) || DEFAULT_TEMPLATE).trim()
         const saveToMemory = nodeData.inputs?.saveToMemory as boolean
 
         const credentialData = await getCredentialData(nodeData.credential ?? '', options)
@@ -160,6 +228,7 @@ class Code_Interpreter_Tools implements INode {
               }),
             chatflowid: options.chatflowid,
             sandboxId: sandboxId,
+            template,
             orgId: options.orgId
         })
         ;(tool as any).flowiseSaveToMemory = saveToMemory === true
@@ -178,6 +247,7 @@ type E2BToolInput = {
     templateCodeInterpreterE2B?: string
     domainCodeInterpreterE2B?: string
     sandboxId?: string
+    template?: string
 }
 
 export class E2BTool extends StructuredTool {
@@ -202,6 +272,7 @@ export class E2BTool extends StructuredTool {
     templateCodeInterpreterE2B?: string
     domainCodeInterpreterE2B?: string
     sandboxId?: string
+    template?: string
 
     constructor(options: E2BToolParams & E2BToolInput) {
         super(options)
@@ -214,6 +285,7 @@ export class E2BTool extends StructuredTool {
         this.templateCodeInterpreterE2B = options.templateCodeInterpreterE2B
         this.domainCodeInterpreterE2B = options.domainCodeInterpreterE2B
         this.sandboxId = options.sandboxId
+        this.template = options.template
     }
 
     static async initialize(options: Partial<E2BToolParams> & E2BToolInput) {
@@ -226,7 +298,8 @@ export class E2BTool extends StructuredTool {
             orgId: options.orgId,
             templateCodeInterpreterE2B: options.templateCodeInterpreterE2B,
             domainCodeInterpreterE2B: options.domainCodeInterpreterE2B,
-            sandboxId: options.sandboxId
+            sandboxId: options.sandboxId,
+            template: options.template
         })
     }
 
@@ -304,7 +377,8 @@ export class E2BTool extends StructuredTool {
                     requestTimeoutMs: sandboxTimeoutMs
                 })
             } else {
-                sandbox = await Sandbox.create({
+                const template = (this.template || DEFAULT_TEMPLATE).trim()
+                sandbox = await Sandbox.create(template, {
                     apiKey: this.apiKey,
                     timeoutMs: sandboxTimeoutMs,
                     requestTimeoutMs: sandboxTimeoutMs

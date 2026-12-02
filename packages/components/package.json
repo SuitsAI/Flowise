@@ -45,7 +45,7 @@
         "@aws-sdk/client-sns": "^3.699.0",
         "@datastax/astra-db-ts": "1.5.0",
         "@dqbd/tiktoken": "^1.0.21",
-        "@e2b/code-interpreter": "^1.5.1",
+        "@e2b/code-interpreter": "^2.9.1",
         "@elastic/elasticsearch": "^8.9.0",
         "@elevenlabs/elevenlabs-js": "^2.8.0",
         "@flowiseai/nodevm": "^3.9.25",

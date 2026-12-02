@@ -130,6 +130,6 @@
         ]
     },
     "dependencies": {
-        "@e2b/code-interpreter": "^1.1.0"
+        "@e2b/code-interpreter": "^2.9.1"
     }
 }
