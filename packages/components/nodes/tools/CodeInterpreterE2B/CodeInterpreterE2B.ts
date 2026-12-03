@@ -474,13 +474,13 @@ export class E2BTool extends StructuredTool {
                 // /generated may not exist or list may fail; skip filesystem artifacts
             }
 
-            let output = ''
+            let output = `sandbox=${sandbox.sandboxId} template=${(this.template || DEFAULT_TEMPLATE).trim()}`
 
-            if (execution.text) output = execution.text
-            if (!execution.text && execution.logs.stdout.length) output = execution.logs.stdout.join('\n')
+            if (execution.text) output += `\n${execution.text}`
+            else if (execution.logs.stdout.length) output += `\n${execution.logs.stdout.join('\n')}`
 
             if (execution.error) {
-                return `${execution.error.name}: ${execution.error.value}`
+                return `${output}\n${execution.error.name}: ${execution.error.value}`
             }
 
             return artifacts.length > 0 ? output + ARTIFACTS_PREFIX + JSON.stringify(artifacts) : output
