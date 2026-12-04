@@ -496,11 +496,11 @@ export class E2BTool extends StructuredTool {
         }
 
         // Use a local variable (not a class field) so concurrent invocations of the same
-        // tool instance don't clobber each other's sandbox reference, and so the Sandbox
-        // JS wrapper becomes eligible for GC as soon as this call returns.
-        // The remote sandbox itself is intentionally left alive so the agent can reconnect
-        // to it via `sandboxId` in subsequent calls.
+        // tool instance don't clobber each other's sandbox reference.
+        // A sandbox created for this call is killed in `finally`. A sandbox opened with
+        // `sandboxId` is left running so later calls can reconnect to it.
         let sandbox: Sandbox | undefined
+        const createdSandbox = !(this.sandboxId && this.sandboxId !== ' ')
 
         try {
             const sandboxTimeoutMs = getSandboxTimeoutMs()
@@ -633,9 +633,9 @@ export class E2BTool extends StructuredTool {
         } catch (e) {
             return typeof e === 'string' ? e : JSON.stringify(e, null, 2)
         } finally {
-            // Drop the local reference so the Sandbox JS wrapper (and any HTTP keepalive
-            // sockets it owns) becomes eligible for GC immediately. The remote sandbox is
-            // left running so it can be reconnected to via `sandboxId` on subsequent calls.
+            if (createdSandbox && sandbox) {
+                await sandbox.kill().catch(() => {})
+            }
             sandbox = undefined
         }
     }
