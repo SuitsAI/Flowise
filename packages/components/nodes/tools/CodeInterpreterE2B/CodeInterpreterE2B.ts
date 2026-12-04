@@ -7,7 +7,7 @@ import {
     parseWithTypeConversion
 } from '../../../src/utils'
 import { StructuredTool, ToolInputParsingException, ToolParams } from '@langchain/core/tools'
-import { Sandbox, Template, TemplateInfo } from '@e2b/code-interpreter'
+import { ApiClient, ConnectionConfig, Sandbox, Template, TemplateInfo } from '@e2b/code-interpreter'
 import { z } from 'zod'
 import { addSingleFileToStorage } from '../../../src/storageUtils'
 import { CallbackManager, CallbackManagerForToolRun, Callbacks, parseCallbackConfigArg } from '@langchain/core/callbacks/manager'
@@ -30,7 +30,9 @@ const GENERATED_DIR = '/generated'
 /** Default template shipped with the Code Interpreter SDK. */
 const DEFAULT_TEMPLATE = 'code-interpreter-v1'
 
-async function listE2BTemplates(apiKey: string): Promise<TemplateInfo[]> {
+type ListedTemplate = Pick<TemplateInfo, 'templateId' | 'names' | 'description'>
+
+async function listTeamE2BTemplates(apiKey: string): Promise<ListedTemplate[]> {
     const templates: TemplateInfo[] = []
     const paginator = Template.list({ apiKey, limit: 100 })
     while (paginator.hasNext) {
@@ -39,7 +41,27 @@ async function listE2BTemplates(apiKey: string): Promise<TemplateInfo[]> {
     return templates
 }
 
-function toTemplateOptions(templates: TemplateInfo[]): INodeOptionsValue[] {
+/** Platform default templates, including public ones owned by other teams. */
+async function listDefaultE2BTemplates(apiKey: string): Promise<ListedTemplate[]> {
+    const client = new ApiClient(new ConnectionConfig({ apiKey }))
+    const res = await client.api.GET('/default-templates')
+    if (!res.data) return []
+    return res.data.map((template) => ({
+        templateId: template.templateID,
+        names: template.names ?? [],
+        ...(template.description ? { description: template.description } : {})
+    }))
+}
+
+async function listE2BTemplates(apiKey: string): Promise<ListedTemplate[]> {
+    const [teamTemplates, defaultTemplates] = await Promise.all([
+        listTeamE2BTemplates(apiKey).catch(() => [] as ListedTemplate[]),
+        listDefaultE2BTemplates(apiKey).catch(() => [] as ListedTemplate[])
+    ])
+    return [...teamTemplates, ...defaultTemplates]
+}
+
+function toTemplateOptions(templates: ListedTemplate[]): INodeOptionsValue[] {
     const options: INodeOptionsValue[] = []
     const seen = new Set<string>()
 
@@ -155,7 +177,7 @@ class Code_Interpreter_Tools implements INode {
                 default: DEFAULT_TEMPLATE,
                 optional: true,
                 description:
-                    'E2B template name or ID from your project. The dropdown loads every template on the connected E2B account, and you can type a name or ID that is not listed. Code execution needs a template that includes the code interpreter (code-interpreter-v1, or one built from it). Ignored when Sandbox ID is set.'
+                    'E2B template name or ID. The dropdown loads every template on the connected E2B team and the platform default templates. You can type a name or ID that is not listed. Code execution needs a template that includes the code interpreter (code-interpreter-v1, or one built from it). Ignored when Sandbox ID is set.'
             },
             {
                 label: 'Sandbox ID',
