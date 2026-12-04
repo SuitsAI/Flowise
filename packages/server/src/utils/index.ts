@@ -656,7 +656,8 @@ export const buildFlow = async ({
                     baseURL,
                     componentNodes,
                     updateStorageUsage,
-                    checkStorage
+                    checkStorage,
+                    vars: overrideConfig?.vars
                 })
 
                 // Save dynamic variables
