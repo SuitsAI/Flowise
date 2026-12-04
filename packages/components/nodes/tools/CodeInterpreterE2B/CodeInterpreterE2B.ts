@@ -12,7 +12,7 @@ import * as fs from 'fs'
 import { StructuredTool, ToolInputParsingException, ToolParams } from '@langchain/core/tools'
 import { Sandbox } from '@e2b/code-interpreter'
 import { z } from 'zod'
-import { addSingleFileToStorage, getGcsClient } from '../../../src/storageUtils'
+import { getGcsClient } from '../../../src/storageUtils'
 import { CallbackManager, CallbackManagerForToolRun, Callbacks, parseCallbackConfigArg } from '@langchain/core/callbacks/manager'
 import { RunnableConfig } from '@langchain/core/runnables'
 import { ARTIFACTS_PREFIX } from '../../../src/agents'
@@ -25,12 +25,12 @@ It should be in python format NOT markdown. \
 The code should NOT be wrapped in backticks. \
 All python packages including requests, matplotlib, scipy, numpy, pandas, \
 etc are available. Create and display chart using "plt.show()". \
-Save generated files (e.g. plots, CSVs) to the /generated directory so they can be returned as artifacts. \
-If /conversation exists, it is the mounted conversation folder — read and write conversation files there.`
+Save generated files (plots, CSVs, and other outputs) to /conversation/generated. \
+Those files are returned as links. Read and write other conversation files under /conversation.`
 const NAME = 'code_interpreter'
 
-const GENERATED_DIR = '/generated'
 const CONVERSATION_MOUNT_PATH = '/conversation'
+const CONVERSATION_GENERATED_DIR = '/conversation/generated'
 const CONVERSATION_MOUNT_MARKER = '/tmp/conversation-mount-name'
 const SAFE_BUCKET_FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
@@ -54,6 +54,23 @@ const EXT_TO_MIME: Record<string, string> = {
 function getMimeFromPath(filePath: string): string {
     const ext = filePath.slice(filePath.lastIndexOf('.')).toLowerCase()
     return EXT_TO_MIME[ext] ?? 'application/octet-stream'
+}
+
+function artifactTypeFromPath(filePath: string): string {
+    const mime = getMimeFromPath(filePath)
+    if (mime === 'image/png') return 'png'
+    if (mime === 'image/jpeg') return 'jpeg'
+    return 'file'
+}
+
+function conversationGeneratedFileUrl(baseURL: string | undefined, conversationId: string, relativePath: string): string {
+    const params = new URLSearchParams({
+        conversationId,
+        fileName: relativePath
+    })
+    const path = `/api/v1/get-conversation-file?${params.toString()}`
+    if (!baseURL) return path
+    return `${baseURL.replace(/\/$/, '')}${path}`
 }
 
 function normalizeConversationFolder(value: unknown): string | undefined {
@@ -310,8 +327,8 @@ class Code_Interpreter_Tools implements INode {
                       "Rules:",
                       "- Always send the FULL script, not diffs or fragments (sandbox is stateful across calls)",
                       "- Use print() for all outputs you want to see",
-                      "- Save any files (plots, CSVs, etc.) to /generated/ directory",
-                      "- If /conversation exists, it is the mounted conversation folder; read and write conversation files there",
+                      "- Save generated files (plots, CSVs, and other outputs) to /conversation/generated",
+                      "- Read and write other conversation files under /conversation",
                       "- Use plt.show() to render charts",
                       "- Do NOT wrap code in markdown backticks or add any prose",
                       "- Never leave this field empty — if there is nothing to run, do not call this tool"
@@ -335,10 +352,11 @@ class Code_Interpreter_Tools implements INode {
             chatflowid: options.chatflowid,
             sandboxId: sandboxId,
             orgId: options.orgId,
-            conversationFolder
+            conversationFolder,
+            baseURL: typeof options.baseURL === 'string' ? options.baseURL : undefined
         })
         if (conversationFolder) {
-            tool.description = `${tool.description}\nConversation files from storage are mounted at ${CONVERSATION_MOUNT_PATH}.`
+            tool.description = `${tool.description}\nConversation files are mounted at /conversation. Save generated files to /conversation/generated.`
         }
         ;(tool as any).flowiseSaveToMemory = saveToMemory === true
         return tool
@@ -357,6 +375,7 @@ type E2BToolInput = {
     domainCodeInterpreterE2B?: string
     sandboxId?: string
     conversationFolder?: string
+    baseURL?: string
 }
 
 export class E2BTool extends StructuredTool {
@@ -384,6 +403,8 @@ export class E2BTool extends StructuredTool {
 
     conversationFolder?: string
 
+    baseURL?: string
+
     constructor(options: E2BToolParams & E2BToolInput) {
         super(options)
         this.description = options.description
@@ -396,6 +417,7 @@ export class E2BTool extends StructuredTool {
         this.domainCodeInterpreterE2B = options.domainCodeInterpreterE2B
         this.sandboxId = options.sandboxId
         this.conversationFolder = options.conversationFolder
+        this.baseURL = options.baseURL
     }
 
     static async initialize(options: Partial<E2BToolParams> & E2BToolInput) {
@@ -409,7 +431,8 @@ export class E2BTool extends StructuredTool {
             templateCodeInterpreterE2B: options.templateCodeInterpreterE2B,
             domainCodeInterpreterE2B: options.domainCodeInterpreterE2B,
             sandboxId: options.sandboxId,
-            conversationFolder: options.conversationFolder
+            conversationFolder: options.conversationFolder,
+            baseURL: options.baseURL
         })
     }
 
@@ -501,9 +524,6 @@ export class E2BTool extends StructuredTool {
                 })
             }
 
-            // Ensure /generated exists so code can save files there
-            await sandbox.files.makeDir(GENERATED_DIR).catch(() => {})
-
             const flowVars = flowConfig?.vars
             const conversationFolder =
                 flowVars && Object.prototype.hasOwnProperty.call(flowVars, 'conversationId')
@@ -512,6 +532,7 @@ export class E2BTool extends StructuredTool {
             if (conversationFolder) {
                 try {
                     await mountConversationBucket(sandbox, conversationFolder, sandboxTimeoutMs)
+                    await sandbox.files.makeDir(CONVERSATION_GENERATED_DIR)
                 } catch (mountError) {
                     return commandErrorMessage(mountError)
                 }
@@ -571,36 +592,25 @@ export class E2BTool extends StructuredTool {
             //     }
             // }
 
-            // Download all files from /generated folder and add as artifacts (ignore files without extension)
-            try {
-                const entries = await sandbox.files.list(GENERATED_DIR, { depth: 100 })
-                const fileEntries = entries.filter((e) => {
-                    if (e.type !== 'file') return false
-                    const name = e.name
-                    const lastDot = name.lastIndexOf('.')
-                    return lastDot > 0 && lastDot < name.length - 1
-                })
-                for (const entry of fileEntries) {
-                    try {
-                        const content = await sandbox.files.read(entry.path, { format: 'bytes' })
-                        const buffer = Buffer.from(content as Uint8Array)
-                        const fileName = entry.name
-                        const mime = getMimeFromPath(entry.path)
-                        const { path: storagePath } = await addSingleFileToStorage(
-                            mime,
-                            buffer,
-                            fileName,
-                            this.orgId,
-                            this.chatflowid,
-                            flowConfig!.chatId as string
-                        )
-                        artifacts.push({ type: 'file', data: storagePath })
-                    } catch (readErr) {
-                        // Skip single file read errors (e.g. permission, deleted)
+            if (conversationFolder) {
+                try {
+                    const entries = await sandbox.files.list(CONVERSATION_GENERATED_DIR, { depth: 100 })
+                    const fileEntries = entries.filter((entry) => {
+                        if (entry.type !== 'file') return false
+                        const name = entry.name
+                        const lastDot = name.lastIndexOf('.')
+                        return lastDot > 0 && lastDot < name.length - 1
+                    })
+                    for (const entry of fileEntries) {
+                        const relativePath = entry.path.startsWith(`${CONVERSATION_GENERATED_DIR}/`)
+                            ? entry.path.slice(CONVERSATION_GENERATED_DIR.length + 1)
+                            : entry.name
+                        const link = conversationGeneratedFileUrl(this.baseURL, conversationFolder, relativePath)
+                        artifacts.push({ type: artifactTypeFromPath(entry.path), data: link })
                     }
+                } catch {
+                    // /conversation/generated may not exist yet
                 }
-            } catch {
-                // /generated may not exist or list may fail; skip filesystem artifacts
             }
 
             let output = ''
@@ -608,8 +618,15 @@ export class E2BTool extends StructuredTool {
             if (execution.text) output = execution.text
             if (!execution.text && execution.logs.stdout.length) output = execution.logs.stdout.join('\n')
 
+            if (artifacts.length > 0) {
+                const links = artifacts.map((artifact) => artifact.data).join('\n')
+                output = output ? `${output}\n${links}` : links
+            }
+
             if (execution.error) {
-                return `${execution.error.name}: ${execution.error.value}`
+                const errorText = `${execution.error.name}: ${execution.error.value}`
+                const errorOutput = output ? `${errorText}\n${output}` : errorText
+                return artifacts.length > 0 ? errorOutput + ARTIFACTS_PREFIX + JSON.stringify(artifacts) : errorOutput
             }
 
             return artifacts.length > 0 ? output + ARTIFACTS_PREFIX + JSON.stringify(artifacts) : output
