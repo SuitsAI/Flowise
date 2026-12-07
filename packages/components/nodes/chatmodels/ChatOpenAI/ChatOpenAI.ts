@@ -5,6 +5,7 @@ import { getBaseClasses, getCredentialData, getCredentialParam } from '../../../
 import { ChatOpenAI } from './FlowiseChatOpenAI'
 import { getModels, MODEL_TYPE } from '../../../src/modelLoader'
 import { openAIReasoningParamsApplyToModel } from './flowiseOpenAIReasoning'
+import { DEFAULT_IMAGE_MODEL } from './openaiImageGeneration'
 import { HttpsProxyAgent } from 'https-proxy-agent'
 import { OpenAI as OpenAIClient } from 'openai'
 
@@ -23,7 +24,7 @@ class ChatOpenAI_ChatModels implements INode {
     constructor() {
         this.label = 'ChatOpenAI'
         this.name = 'chatOpenAI'
-        this.version = 8.5
+        this.version = 8.6
         this.type = 'ChatOpenAI'
         this.icon = 'openai.svg'
         this.category = 'Chat Models'
@@ -179,6 +180,151 @@ class ChatOpenAI_ChatModels implements INode {
                 }
             },
             {
+                label: 'Allow Image Generation',
+                name: 'allowImageGeneration',
+                type: 'boolean',
+                description:
+                    'When the user asks to create or edit an image, call the Image Model through the OpenAI Image API (`/v1/images/generations` or `/v1/images/edits`). gpt-image models such as gpt-image-2.6-flare are not chat models and are not called by Chat Completions or the Responses API. See the <a href="https://developers.openai.com/api/docs/guides/image-generation" target="_blank">image generation guide</a>.',
+                default: false,
+                optional: true
+            },
+            {
+                label: 'Image Model',
+                name: 'imageGenerationModel',
+                type: 'options',
+                description:
+                    'Image model sent as the `model` field on the Image API. gpt-image-2.6-flare is the fast model. gpt-image-2.6-sunburst is for detailed visual work.',
+                options: [
+                    { label: 'gpt-image-2.6-flare', name: 'gpt-image-2.6-flare' },
+                    { label: 'gpt-image-2.6-sunburst', name: 'gpt-image-2.6-sunburst' },
+                    { label: 'gpt-image-2.5-flare', name: 'gpt-image-2.5-flare' },
+                    { label: 'gpt-image-2.5-sunburst', name: 'gpt-image-2.5-sunburst' },
+                    { label: 'gpt-image-1.5', name: 'gpt-image-1.5' },
+                    { label: 'gpt-image-1', name: 'gpt-image-1' },
+                    { label: 'gpt-image-1-mini', name: 'gpt-image-1-mini' }
+                ],
+                default: DEFAULT_IMAGE_MODEL,
+                optional: true,
+                additionalParams: true,
+                show: {
+                    allowImageGeneration: true
+                }
+            },
+            {
+                label: 'Image Size',
+                name: 'imageSize',
+                type: 'options',
+                description: 'Output size. Auto lets the image model choose.',
+                options: [
+                    { label: 'Auto', name: 'auto' },
+                    { label: '1024x1024 (square)', name: '1024x1024' },
+                    { label: '1536x1024 (landscape)', name: '1536x1024' },
+                    { label: '1024x1536 (portrait)', name: '1024x1536' }
+                ],
+                default: 'auto',
+                optional: true,
+                additionalParams: true,
+                show: {
+                    allowImageGeneration: true
+                }
+            },
+            {
+                label: 'Image Quality',
+                name: 'imageQuality',
+                type: 'options',
+                description: 'Rendering quality. xhigh and max apply to GPT Image 2.5 and 2.6.',
+                options: [
+                    { label: 'Auto', name: 'auto' },
+                    { label: 'Low', name: 'low' },
+                    { label: 'Medium', name: 'medium' },
+                    { label: 'High', name: 'high' },
+                    { label: 'Xhigh', name: 'xhigh' },
+                    { label: 'Max', name: 'max' }
+                ],
+                default: 'auto',
+                optional: true,
+                additionalParams: true,
+                show: {
+                    allowImageGeneration: true
+                }
+            },
+            {
+                label: 'Image Format',
+                name: 'imageOutputFormat',
+                type: 'options',
+                description:
+                    'png and jpeg render in chat. webp is returned as a file. GIF creates an animation on GPT Image 2.6. Use png or webp for transparent backgrounds.',
+                options: [
+                    { label: 'PNG', name: 'png' },
+                    { label: 'JPEG', name: 'jpeg' },
+                    { label: 'WebP', name: 'webp' },
+                    { label: 'GIF', name: 'gif' }
+                ],
+                default: 'png',
+                optional: true,
+                additionalParams: true,
+                show: {
+                    allowImageGeneration: true
+                }
+            },
+            {
+                label: 'Image Background',
+                name: 'imageBackground',
+                type: 'options',
+                description: 'Transparent backgrounds require png or webp output.',
+                options: [
+                    { label: 'Auto', name: 'auto' },
+                    { label: 'Opaque', name: 'opaque' },
+                    { label: 'Transparent', name: 'transparent' }
+                ],
+                default: 'auto',
+                optional: true,
+                additionalParams: true,
+                show: {
+                    allowImageGeneration: true
+                }
+            },
+            {
+                label: 'GIF Frame Count',
+                name: 'gifFrameCount',
+                type: 'number',
+                step: 1,
+                default: 9,
+                description: 'Number of frames in the animation, from 2 to 16. Only used when Image Format is GIF.',
+                optional: true,
+                additionalParams: true,
+                show: {
+                    allowImageGeneration: true,
+                    imageOutputFormat: 'gif'
+                }
+            },
+            {
+                label: 'GIF Frame Duration (ms)',
+                name: 'gifFrameDurationMs',
+                type: 'number',
+                step: 10,
+                default: 200,
+                description: 'How long each frame stays on screen, from 20 to 2000 milliseconds, rounded to 10ms. Only used when Image Format is GIF.',
+                optional: true,
+                additionalParams: true,
+                show: {
+                    allowImageGeneration: true,
+                    imageOutputFormat: 'gif'
+                }
+            },
+            {
+                label: 'Image Compression',
+                name: 'imageOutputCompression',
+                type: 'number',
+                step: 1,
+                description: 'Compression from 0 to 100. Only sent for jpeg and webp.',
+                optional: true,
+                additionalParams: true,
+                show: {
+                    allowImageGeneration: true
+                }
+            },
+            {
                 label: 'Reasoning',
                 description:
                     'Turn on to stream model reasoning separately from answer tokens (SSE event name: llmReasoning). Only applicable to reasoning-capable models.',
@@ -303,6 +449,15 @@ class ChatOpenAI_ChatModels implements INode {
 
         const allowImageUploads = nodeData.inputs?.allowImageUploads as boolean
         const imageResolution = nodeData.inputs?.imageResolution as string
+        const allowImageGeneration = nodeData.inputs?.allowImageGeneration === true
+        const imageGenerationModel = nodeData.inputs?.imageGenerationModel as string
+        const imageSize = nodeData.inputs?.imageSize as string
+        const imageQuality = nodeData.inputs?.imageQuality as string
+        const imageOutputFormat = nodeData.inputs?.imageOutputFormat as string
+        const imageBackground = nodeData.inputs?.imageBackground as string
+        const imageOutputCompression = nodeData.inputs?.imageOutputCompression as string
+        const gifFrameCount = nodeData.inputs?.gifFrameCount as string
+        const gifFrameDurationMs = nodeData.inputs?.gifFrameDurationMs as string
 
         if (nodeData.inputs?.credentialId) {
             nodeData.credential = nodeData.inputs?.credentialId
@@ -391,6 +546,39 @@ class ChatOpenAI_ChatModels implements INode {
 
         const model = new ChatOpenAI(nodeData.id, obj)
         model.setMultiModalOption(multiModalOption)
+        if (allowImageGeneration || (typeof modelName === 'string' && (modelName.startsWith('gpt-image') || modelName.startsWith('dall-e')))) {
+            const compression =
+                imageOutputCompression !== undefined && imageOutputCompression !== null && String(imageOutputCompression).trim() !== ''
+                    ? parseInt(String(imageOutputCompression), 10)
+                    : undefined
+            const frameCount =
+                gifFrameCount !== undefined && gifFrameCount !== null && String(gifFrameCount).trim() !== ''
+                    ? parseInt(String(gifFrameCount), 10)
+                    : undefined
+            const frameDurationMs =
+                gifFrameDurationMs !== undefined && gifFrameDurationMs !== null && String(gifFrameDurationMs).trim() !== ''
+                    ? parseInt(String(gifFrameDurationMs), 10)
+                    : undefined
+            model.setImageGeneration(
+                {
+                    model:
+                        imageGenerationModel ||
+                        (modelName?.startsWith('gpt-image') || modelName?.startsWith('dall-e') ? modelName : DEFAULT_IMAGE_MODEL),
+                    size: imageSize,
+                    quality: imageQuality,
+                    outputFormat: imageOutputFormat,
+                    background: imageBackground,
+                    outputCompression: compression,
+                    frameCount,
+                    frameDurationMs
+                },
+                {
+                    chatflowid: options.chatflowid,
+                    orgId: options.orgId,
+                    chatId: options.chatId
+                }
+            )
+        }
         return model
     }
 }

@@ -1382,8 +1382,15 @@ class Agent_Agentflow implements INode {
 
             // Determine file extension and MIME type
             const outputFormat = outputItem.output_format || 'png'
-            const fileName = `generated_image_${outputItem.id || Date.now()}.${outputFormat}`
-            const mimeType = outputFormat === 'png' ? 'image/png' : 'image/jpeg'
+            const fileName = `generated_image_${outputItem.id || Date.now()}.${outputFormat === 'jpeg' ? 'jpg' : outputFormat}`
+            const mimeType =
+                outputFormat === 'jpeg' || outputFormat === 'jpg'
+                    ? 'image/jpeg'
+                    : outputFormat === 'gif'
+                      ? 'image/gif'
+                      : outputFormat === 'webp'
+                        ? 'image/webp'
+                        : 'image/png'
 
             // Save the image using the existing storage utility
             const { path, totalSize } = await addSingleFileToStorage(
@@ -2390,6 +2397,14 @@ class Agent_Agentflow implements INode {
             // Handle built-in tool artifacts (like image generation)
             if (outputItem.type === 'image_generation_call' && outputItem.result) {
                 try {
+                    if (typeof outputItem.result === 'string' && outputItem.result.startsWith('FILE-STORAGE::')) {
+                        const format = outputItem.output_format || 'png'
+                        artifacts.push({
+                            type: format === 'jpg' ? 'jpeg' : format === 'png' || format === 'jpeg' || format === 'gif' ? format : 'file',
+                            data: outputItem.result
+                        })
+                        continue
+                    }
                     const savedImageResult = await this.saveBase64Image(outputItem, options)
                     if (savedImageResult) {
                         // Replace the base64 result with the file path in the response metadata
@@ -2497,6 +2512,8 @@ class Agent_Agentflow implements INode {
             png: 'png',
             jpg: 'jpeg',
             jpeg: 'jpeg',
+            gif: 'gif',
+            webp: 'file',
             html: 'html',
             htm: 'html',
             md: 'markdown',

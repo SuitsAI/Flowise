@@ -1305,7 +1305,7 @@ const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setP
                     obj.artifacts = message.artifacts
                     obj.artifacts.forEach((artifact) => {
                         if (
-                            (artifact.type === 'png' || artifact.type === 'jpeg' || artifact.type === 'file') &&
+                            (artifact.type === 'png' || artifact.type === 'jpeg' || artifact.type === 'gif' || artifact.type === 'file') &&
                             typeof artifact.data === 'string' &&
                             artifact.data.startsWith('FILE-STORAGE::')
                         ) {
@@ -2247,7 +2247,7 @@ const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setP
             const artifact = newArtifacts[i]
             if (
                 artifact &&
-                (artifact.type === 'png' || artifact.type === 'jpeg' || artifact.type === 'file') &&
+                (artifact.type === 'png' || artifact.type === 'jpeg' || artifact.type === 'gif' || artifact.type === 'file') &&
                 typeof artifact.data === 'string' &&
                 artifact.data.startsWith('FILE-STORAGE::')
             ) {
@@ -2262,7 +2262,7 @@ const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setP
     }
 
     const renderArtifacts = (item, index, isAgentReasoning) => {
-        if (item.type === 'png' || item.type === 'jpeg') {
+        if (item.type === 'png' || item.type === 'jpeg' || item.type === 'gif') {
             return (
                 <Card
                     key={index}
