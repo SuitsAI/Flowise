@@ -354,6 +354,59 @@ class ToolAgent_Agents implements INode {
     }
 }
 
+const describeToolForDebug = (entry: unknown) => {
+    if (entry == null) return { kind: 'empty' }
+    if (typeof entry === 'string') return { kind: 'string', value: entry.slice(0, 160) }
+    if (Array.isArray(entry)) return { kind: 'array', length: entry.length }
+    if (typeof entry !== 'object') return { kind: typeof entry }
+
+    const tool = entry as {
+        name?: unknown
+        schema?: { shape?: Record<string, unknown> }
+        lc_namespace?: unknown
+    }
+    const schemaKeys =
+        tool.schema && typeof tool.schema === 'object' && tool.schema.shape ? Object.keys(tool.schema.shape) : undefined
+    return {
+        kind: entry.constructor?.name ?? 'object',
+        name: typeof tool.name === 'string' ? tool.name : undefined,
+        nameLength: typeof tool.name === 'string' ? tool.name.length : undefined,
+        schemaKeys,
+        isLangChainTool: Array.isArray(tool.lc_namespace)
+    }
+}
+
+const describeBoundToolsForDebug = (bound: unknown): unknown => {
+    if (!Array.isArray(bound)) return { kind: bound == null ? 'empty' : typeof bound }
+    return bound.map((tool) => {
+        if (!tool || typeof tool !== 'object') return { kind: typeof tool }
+        const raw = tool as {
+            type?: unknown
+            name?: unknown
+            function?: { name?: unknown; parameters?: { properties?: Record<string, unknown> } }
+            functionDeclarations?: { name?: unknown; parameters?: { properties?: Record<string, unknown> } }[]
+            input_schema?: { properties?: Record<string, unknown> }
+            parameters?: { properties?: Record<string, unknown> }
+        }
+        if (Array.isArray(raw.functionDeclarations)) {
+            return {
+                kind: 'functionDeclarations',
+                names: raw.functionDeclarations.map((declaration) => ({
+                    name: declaration?.name,
+                    parameterKeys: declaration?.parameters?.properties ? Object.keys(declaration.parameters.properties) : []
+                }))
+            }
+        }
+        const fn = raw.function && typeof raw.function === 'object' ? raw.function : raw
+        const properties = fn.parameters?.properties ?? raw.input_schema?.properties ?? raw.parameters?.properties
+        return {
+            type: raw.type,
+            name: fn.name,
+            parameterKeys: properties ? Object.keys(properties) : []
+        }
+    })
+}
+
 const resolveChatModel = (value: unknown): BaseChatModel => {
     const models = (Array.isArray(value) ? value : [value]).filter((item) => item && typeof item === 'object') as BaseChatModel[]
     if (!models.length) {
@@ -373,7 +426,19 @@ const prepareAgent = async (
     
     let systemMessage = nodeData.inputs?.systemMessage as string
     let tools = nodeData.inputs?.tools
+    const toolsBeforeFlatten = tools
     tools = flatten(tools)
+    // Temporary: compare the resolved input with the list passed to bindTools.
+    console.log(
+        '[tool-agent-debug] prepare',
+        JSON.stringify({
+            agentId: nodeData.id,
+            inputType: Array.isArray(toolsBeforeFlatten) ? 'array' : toolsBeforeFlatten == null ? 'empty' : typeof toolsBeforeFlatten,
+            inputCount: Array.isArray(toolsBeforeFlatten) ? toolsBeforeFlatten.length : toolsBeforeFlatten ? 1 : 0,
+            flattenedCount: Array.isArray(tools) ? tools.length : 0,
+            tools: (Array.isArray(tools) ? tools : []).map(describeToolForDebug)
+        })
+    )
     const memoryKey = memory.memoryKey ? memory.memoryKey : 'chat_history'
     const inputKey = memory.inputKey ? memory.inputKey : 'input'
     const prependMessages = options?.prependMessages
@@ -446,6 +511,27 @@ const prepareAgent = async (
     }
 
     const modelWithTools = model.bindTools(tools)
+    const boundModel = modelWithTools as {
+        defaultOptions?: { tools?: unknown }
+        config?: { tools?: unknown }
+        kwargs?: { tools?: unknown }
+        bound?: { defaultOptions?: { tools?: unknown }; kwargs?: { tools?: unknown } }
+    }
+    const boundTools =
+        boundModel?.defaultOptions?.tools ??
+        boundModel?.config?.tools ??
+        boundModel?.kwargs?.tools ??
+        boundModel?.bound?.defaultOptions?.tools ??
+        boundModel?.bound?.kwargs?.tools
+    console.log(
+        '[tool-agent-debug] bound',
+        JSON.stringify({
+            agentId: nodeData.id,
+            model: model.constructor?.name,
+            boundModel: modelWithTools?.constructor?.name,
+            bound: describeBoundToolsForDebug(boundTools)
+        })
+    )
 
     const runnableAgent = RunnableSequence.from([
         {

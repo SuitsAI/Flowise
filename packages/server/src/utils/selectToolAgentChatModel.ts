@@ -184,6 +184,17 @@ export const selectToolAgentChatModel = <TNode extends FlowNode, TEdge extends F
         const connectedToolIds = connectedSourceIds(toolEdges)
         const requestedTools = readDisabledTools(agent, overrideConfig, apiOverrideStatus, nodeOverrides)
         const savedTools = requestedTools === undefined ? parseToolIds(agent.data.inputs?.disabledTools) : requestedTools
+        // Temporary: trace which connected tools never reach the agent.
+        console.log(
+            '[tool-agent-debug] selection',
+            JSON.stringify({
+                agentId: agent.id,
+                connectedToolIds,
+                disabledToolIds: savedTools,
+                disabledFromOverride: requestedTools !== undefined,
+                inputToolRefs: agent.data.inputs?.tools ?? null
+            })
+        )
         if (!savedTools.length) continue
 
         const unknown = savedTools.filter((toolId) => !connectedToolIds.includes(toolId))
@@ -218,6 +229,14 @@ export const selectToolAgentChatModel = <TNode extends FlowNode, TEdge extends F
         }
         if (disabledTools) {
             nextInputs.tools = withoutDisabledTools(node.data.inputs?.tools, new Set(disabledTools))
+            console.log(
+                '[tool-agent-debug] selection after disable',
+                JSON.stringify({
+                    agentId: node.id,
+                    removedToolIds: disabledTools,
+                    inputToolRefs: nextInputs.tools
+                })
+            )
             changed = true
         }
         if (!changed) return node

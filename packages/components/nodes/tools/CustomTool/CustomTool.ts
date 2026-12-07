@@ -132,6 +132,21 @@ class CustomTool_Tools implements INode {
                 obj.schema = SecureZodSchemaParser.parseZodSchema(customToolSchema) as z.ZodObject<ICommonObject, 'strip', z.ZodTypeAny>
             }
 
+            const schemaKeys = obj.schema?.shape ? Object.keys(obj.schema.shape) : []
+            // Temporary: trace the name and arguments that will be bound. Does not log the tool function.
+            console.log(
+                '[tool-agent-debug] custom tool init',
+                JSON.stringify({
+                    nodeId: nodeData.id,
+                    selectedToolId,
+                    name: obj.name,
+                    nameLength: typeof obj.name === 'string' ? obj.name.length : null,
+                    schemaKeys,
+                    schemaSource: customToolSchema ? 'node override' : 'saved tool',
+                    nameSource: customToolName ? 'node override' : 'saved tool'
+                })
+            )
+
             const variables = await getVars(appDataSource, databaseEntities, nodeData, options)
 
             const flow = { chatflowId: options.chatflowid }
