@@ -60,6 +60,7 @@ import {
     constructGraphs,
     getAPIOverrideConfig
 } from '../utils'
+import { selectToolAgentChatModel } from './selectToolAgentChatModel'
 import { validateFlowAPIKey } from './validateKey'
 import logger from './logger'
 import { utilAddChatMessage } from './addChatMesage'
@@ -546,8 +547,16 @@ export const executeFlow = async ({
     logger.info(`[executeFlow] Running graph-based flow flowId=${chatflowid} chatId=${chatId}`)
     const flowData = chatflow.flowData
     const parsedFlowData: IReactFlowObject = JSON.parse(flowData)
-    const nodes = parsedFlowData.nodes
-    const edges = parsedFlowData.edges
+    const { nodeOverrides, variableOverrides, apiOverrideStatus } = getAPIOverrideConfig(chatflow)
+    const selectedFlow = selectToolAgentChatModel({
+        nodes: parsedFlowData.nodes,
+        edges: parsedFlowData.edges,
+        overrideConfig,
+        apiOverrideStatus,
+        nodeOverrides
+    })
+    const nodes = selectedFlow.nodes
+    const edges = selectedFlow.edges
 
     const apiMessageId = uuidv4()
 
@@ -592,7 +601,6 @@ export const executeFlow = async ({
 
     /*** Get API Config ***/
     const availableVariables = await appDataSource.getRepository(Variable).findBy(getWorkspaceSearchOptions(workspaceId))
-    const { nodeOverrides, variableOverrides, apiOverrideStatus } = getAPIOverrideConfig(chatflow)
 
     const flowConfig: IFlowConfig = {
         chatflowid,

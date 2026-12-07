@@ -615,13 +615,14 @@ export class LangchainChatGoogleGenerativeAI
 
     get _isMultimodalModel() {
         const model = this.model.toLowerCase()
-        // Nano Banana image models (gemini-nano-banana-*) do not use the gemini-2 / gemini-3 prefix.
+        // Nano Banana image models (gemini-nano-banana-*) do not use the gemini-2 / gemini-3 / gemini-4 prefix.
         return (
             model.includes('vision') ||
             model.includes('nano-banana') ||
             model.startsWith('gemini-1.5') ||
             model.startsWith('gemini-2') ||
-            model.startsWith('gemini-3')
+            model.startsWith('gemini-3') ||
+            model.startsWith('gemini-4')
         )
     }
 

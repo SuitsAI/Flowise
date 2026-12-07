@@ -46,7 +46,7 @@ class ToolAgent_Agents implements INode {
     constructor(fields?: { sessionId?: string }) {
         this.label = 'Tool Agent'
         this.name = 'toolAgent'
-        this.version = 2.0
+        this.version = 2.2
         this.type = 'AgentExecutor'
         this.category = 'Agents'
         this.icon = 'toolAgent.png'
@@ -57,7 +57,8 @@ class ToolAgent_Agents implements INode {
                 label: 'Tools',
                 name: 'tools',
                 type: 'Tool',
-                list: true
+                list: true,
+                description: 'Tools the agent can call. Use Disabled Tools to turn connected tools off for a request.'
             },
             {
                 label: 'Memory',
@@ -65,11 +66,12 @@ class ToolAgent_Agents implements INode {
                 type: 'BaseChatMemory'
             },
             {
-                label: 'Tool Calling Chat Model',
+                label: 'Tool Calling Chat Models',
                 name: 'model',
                 type: 'BaseChatModel',
+                list: true,
                 description:
-                    'Only compatible with models that are capable of function calling: ChatOpenAI, ChatMistral, ChatAnthropic, ChatGoogleGenerativeAI, ChatVertexAI, GroqChat'
+                    'Only compatible with models that are capable of function calling: ChatOpenAI, ChatMistral, ChatAnthropic, ChatGoogleGenerativeAI, ChatVertexAI, GroqChat. Connect more than one and set Default Chat Model to the node id that should run. Enable that field in Override Config to choose a connected model per request.'
             },
             {
                 label: 'Chat Prompt Template',
@@ -77,6 +79,26 @@ class ToolAgent_Agents implements INode {
                 type: 'ChatPromptTemplate',
                 description: 'Override existing prompt with Chat Prompt Template. Human Message must includes {input} variable',
                 optional: true
+            },
+            {
+                label: 'Default Chat Model',
+                name: 'defaultModel',
+                type: 'string',
+                placeholder: 'chatOpenAI_0',
+                description:
+                    'Node id of the chat model to use when several are connected, for example chatOpenAI_0. Leave empty to use the first connected model. Enable this field in Override Config to choose the model per request.',
+                optional: true,
+                additionalParams: true
+            },
+            {
+                label: 'Disabled Tools',
+                name: 'disabledTools',
+                type: 'string',
+                placeholder: 'calculator_0, requestsGet_0',
+                description:
+                    'Node ids of connected tools to turn off, separated by commas. Leave empty to use every connected tool. Enable this field in Override Config to turn tools off per request.',
+                optional: true,
+                additionalParams: true
             },
             {
                 label: 'System Message',
@@ -332,12 +354,20 @@ class ToolAgent_Agents implements INode {
     }
 }
 
+const resolveChatModel = (value: unknown): BaseChatModel => {
+    const models = (Array.isArray(value) ? value : [value]).filter((item) => item && typeof item === 'object') as BaseChatModel[]
+    if (!models.length) {
+        throw new Error('Tool Agent requires a connected Tool Calling Chat Model.')
+    }
+    return models[0]
+}
+
 const prepareAgent = async (
     nodeData: INodeData,
     options: ICommonObject,
     flowObj: { sessionId?: string; chatId?: string; input?: string }
 ) => {
-    const model = nodeData.inputs?.model as BaseChatModel
+    const model = resolveChatModel(nodeData.inputs?.model)
     const maxIterations = nodeData.inputs?.maxIterations as string
     const memory = nodeData.inputs?.memory as FlowiseMemory
     

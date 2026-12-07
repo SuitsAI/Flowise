@@ -719,6 +719,27 @@
             "name": "chatGoogleGenerativeAI",
             "models": [
                 {
+                    "label": "gemini-4-carbon",
+                    "name": "gemini-4-carbon",
+                    "description": "Strongest Gemini 4 reasoning model for complex coding, multimodal work, and science",
+                    "input_cost": 0.000004,
+                    "output_cost": 0.00002
+                },
+                {
+                    "label": "gemini-4-neon",
+                    "name": "gemini-4-neon",
+                    "description": "Frontier Gemini 4 model with fast task completion across coding, knowledge work, and science",
+                    "input_cost": 0.000003,
+                    "output_cost": 0.000015
+                },
+                {
+                    "label": "gemini-4-hydrogen",
+                    "name": "gemini-4-hydrogen",
+                    "description": "Fast, efficient Gemini 4 model for everyday coding and agentic workflows",
+                    "input_cost": 0.0000015,
+                    "output_cost": 0.0000075
+                },
+                {
                     "label": "gemini-nano-banana-2.1",
                     "name": "gemini-nano-banana-2.1",
                     "description": "Gemini Nano Banana 2.1 image generation and editing. Accepts text, image, video, and PDF input.",
@@ -813,6 +834,27 @@
         {
             "name": "chatGoogleVertexAI",
             "models": [
+                {
+                    "label": "gemini-4-carbon",
+                    "name": "gemini-4-carbon",
+                    "description": "Strongest Gemini 4 reasoning model for complex coding, multimodal work, and science",
+                    "input_cost": 0.000004,
+                    "output_cost": 0.00002
+                },
+                {
+                    "label": "gemini-4-neon",
+                    "name": "gemini-4-neon",
+                    "description": "Frontier Gemini 4 model with fast task completion across coding, knowledge work, and science",
+                    "input_cost": 0.000003,
+                    "output_cost": 0.000015
+                },
+                {
+                    "label": "gemini-4-hydrogen",
+                    "name": "gemini-4-hydrogen",
+                    "description": "Fast, efficient Gemini 4 model for everyday coding and agentic workflows",
+                    "input_cost": 0.0000015,
+                    "output_cost": 0.0000075
+                },
                 {
                     "label": "gemini-3.5-flash",
                     "name": "gemini-3.5-flash",
@@ -1178,6 +1220,27 @@
         {
             "name": "chatOpenAI",
             "models": [
+                {
+                    "label": "gpt-6.2-astra",
+                    "name": "gpt-6.2-astra",
+                    "description": "Most capable OpenAI model for the hardest projects",
+                    "input_cost": 0.000008,
+                    "output_cost": 0.00004
+                },
+                {
+                    "label": "gpt-6.2-sol",
+                    "name": "gpt-6.2-sol",
+                    "description": "Go-to model for everyday work, from coding to agents",
+                    "input_cost": 0.000002,
+                    "output_cost": 0.00001
+                },
+                {
+                    "label": "gpt-6.1-terra",
+                    "name": "gpt-6.1-terra",
+                    "description": "Fast model for visual reasoning, computer use, and writing",
+                    "input_cost": 0.000001,
+                    "output_cost": 0.000005
+                },
                 {
                     "label": "gpt-6-astra",
                     "name": "gpt-6-astra",
