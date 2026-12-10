@@ -1,10 +1,11 @@
-import { AzureChatOpenAI as LangchainAzureChatOpenAI, OpenAIChatInput, AzureOpenAIInput, ClientOptions } from '@langchain/openai'
+import { AzureChatOpenAI as LangchainAzureChatOpenAI } from '@langchain/openai'
 import type { CallbackManagerForLLMRun } from '@langchain/core/callbacks/manager'
 import type { BaseMessage } from '@langchain/core/messages'
 import type { ChatGenerationChunk } from '@langchain/core/outputs'
 import { IMultiModalOption, IVisionChatModal } from '../../../src'
-import { BaseChatModelParams } from '@langchain/core/language_models/chat_models'
 import { flowiseMergeOpenAIReasoningParams, patchInnerOpenAIReasoningDelegates } from '../ChatOpenAI/flowiseOpenAIReasoning'
+
+export type AzureChatOpenAIConstructorFields = ConstructorParameters<typeof LangchainAzureChatOpenAI>[0]
 
 export class AzureChatOpenAI extends LangchainAzureChatOpenAI implements IVisionChatModal {
     configuredModel: string
@@ -13,18 +14,7 @@ export class AzureChatOpenAI extends LangchainAzureChatOpenAI implements IVision
     builtInTools: Record<string, any>[] = []
     id: string
 
-    constructor(
-        id: string,
-        fields?: Partial<OpenAIChatInput> &
-            Partial<AzureOpenAIInput> & {
-                openAIApiKey?: string
-                openAIApiVersion?: string
-                openAIBasePath?: string
-                deploymentName?: string
-            } & BaseChatModelParams & {
-                configuration?: ClientOptions
-            }
-    ) {
+    constructor(id: string, fields?: AzureChatOpenAIConstructorFields) {
         super(fields)
         patchInnerOpenAIReasoningDelegates(this)
         this.id = id
@@ -32,17 +22,8 @@ export class AzureChatOpenAI extends LangchainAzureChatOpenAI implements IVision
         this.configuredMaxToken = fields?.maxTokens
     }
 
-    revertToOriginalModel(): void {
-        this.model = this.configuredModel
-        this.maxTokens = this.configuredMaxToken
-    }
-
     setMultiModalOption(multiModalOption: IMultiModalOption): void {
         this.multiModalOption = multiModalOption
-    }
-
-    setVisionModel(): void {
-        // pass
     }
 
     addBuiltInTools(builtInTool: Record<string, any>): void {

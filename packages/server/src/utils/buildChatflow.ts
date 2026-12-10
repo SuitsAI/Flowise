@@ -2,7 +2,7 @@ import { Request } from 'express'
 import * as path from 'path'
 import { DataSource } from 'typeorm'
 import { v4 as uuidv4 } from 'uuid'
-import { omit } from 'lodash'
+import { omit, cloneDeep } from 'lodash'
 import {
     IFileUpload,
     convertSpeechToText,
@@ -61,6 +61,7 @@ import {
     getAPIOverrideConfig
 } from '../utils'
 import { selectToolAgentChatModel } from './selectToolAgentChatModel'
+import { validateFileMimeTypeAndExtensionMatch } from './fileValidation'
 import { validateFlowAPIKey } from './validateKey'
 import logger from './logger'
 import { utilAddChatMessage } from './addChatMesage'
@@ -78,10 +79,7 @@ import { Organization } from '../enterprise/database/entities/organization.entit
  * Wrap SSE streamer so token events are accumulated for abort/partial persistence.
  * Concurrent-safe: each executeFlow call gets its own proxy + streamState.
  */
-const createTokenTrackingStreamer = (
-    sseStreamer: IServerSideEventStreamer,
-    streamState: { text: string }
-): IServerSideEventStreamer => {
+const createTokenTrackingStreamer = (sseStreamer: IServerSideEventStreamer, streamState: { text: string }): IServerSideEventStreamer => {
     return new Proxy(sseStreamer, {
         get(target, prop, receiver) {
             if (prop === 'streamTokenEvent') {
@@ -360,6 +358,7 @@ export const executeFlow = async ({
     files,
     signal,
     isTool,
+    chatType,
     orgId,
     workspaceId,
     subscriptionId,
@@ -402,6 +401,10 @@ export const executeFlow = async ({
                 const splitDataURI = upload.data.split(',')
                 const bf = Buffer.from(splitDataURI.pop() || '', 'base64')
                 const mime = splitDataURI[0].split(':')[1].split(';')[0]
+
+                // Validate file extension, MIME type, and content to prevent security vulnerabilities
+                validateFileMimeTypeAndExtensionMatch(filename, mime)
+
                 const { totalSize } = await addSingleFileToStorage(mime, bf, filename, orgId, chatflowid, chatId)
                 await updateStorageUsage(orgId, workspaceId, totalSize, usageCacheManager)
                 upload.type = 'stored-file'
@@ -466,6 +469,10 @@ export const executeFlow = async ({
             const fileBuffer = await getFileFromUpload(file.path ?? file.key)
             // Address file name with special characters: https://github.com/expressjs/multer/issues/1104
             file.originalname = Buffer.from(file.originalname, 'latin1').toString('utf8')
+
+            // Validate file extension, MIME type, and content to prevent security vulnerabilities
+            validateFileMimeTypeAndExtensionMatch(file.originalname, file.mimetype)
+
             const { path: storagePath, totalSize } = await addArrayFilesToStorage(
                 file.mimetype,
                 fileBuffer,
@@ -532,6 +539,7 @@ export const executeFlow = async ({
             sseStreamer,
             baseURL,
             isInternal,
+            chatType,
             uploadedFilesContent,
             fileUploads,
             signal,
@@ -608,8 +616,7 @@ export const executeFlow = async ({
         chatId,
         sessionId,
         chatHistory,
-        apiMessageId,
-        ...incomingInput.overrideConfig
+        apiMessageId
     }
 
     logger.debug(`[server]: [${orgId}]: Start building flow ${chatflowid}`)
@@ -680,7 +687,7 @@ export const executeFlow = async ({
                 role: 'userMessage',
                 content: incomingInput.question,
                 chatflowid: agentflow.id,
-                chatType: isEvaluation ? ChatType.EVALUATION : isInternal ? ChatType.INTERNAL : ChatType.EXTERNAL,
+                chatType: chatType || (isEvaluation ? ChatType.EVALUATION : isInternal ? ChatType.INTERNAL : ChatType.EXTERNAL),
                 chatId,
                 memoryType,
                 sessionId,
@@ -695,7 +702,7 @@ export const executeFlow = async ({
                 role: 'apiMessage',
                 content: finalResult,
                 chatflowid: agentflow.id,
-                chatType: isEvaluation ? ChatType.EVALUATION : isInternal ? ChatType.INTERNAL : ChatType.EXTERNAL,
+                chatType: chatType || (isEvaluation ? ChatType.EVALUATION : isInternal ? ChatType.INTERNAL : ChatType.EXTERNAL),
                 chatId,
                 memoryType,
                 sessionId
@@ -813,8 +820,7 @@ export const executeFlow = async ({
 
         /*** Prepare run params ***/
         const streamState = { text: '' }
-        const trackingStreamer =
-            isStreamValid && sseStreamer ? createTokenTrackingStreamer(sseStreamer, streamState) : sseStreamer
+        const trackingStreamer = isStreamValid && sseStreamer ? createTokenTrackingStreamer(sseStreamer, streamState) : sseStreamer
         const runParams = {
             orgId,
             workspaceId,
@@ -885,7 +891,7 @@ export const executeFlow = async ({
             role: 'userMessage',
             content: question,
             chatflowid,
-            chatType: isEvaluation ? ChatType.EVALUATION : isInternal ? ChatType.INTERNAL : ChatType.EXTERNAL,
+            chatType: chatType || (isEvaluation ? ChatType.EVALUATION : isInternal ? ChatType.INTERNAL : ChatType.EXTERNAL),
             chatId,
             memoryType,
             sessionId,
@@ -914,7 +920,14 @@ export const executeFlow = async ({
                         sessionId,
                         chatId,
                         input: question,
-                        rawOutput: resultText,
+                        postProcessing: {
+                            rawOutput: resultText,
+                            chatHistory: cloneDeep(chatHistory),
+                            sourceDocuments: result?.sourceDocuments ? cloneDeep(result.sourceDocuments) : undefined,
+                            usedTools: result?.usedTools ? cloneDeep(result.usedTools) : undefined,
+                            artifacts: result?.artifacts ? cloneDeep(result.artifacts) : undefined,
+                            fileAnnotations: result?.fileAnnotations ? cloneDeep(result.fileAnnotations) : undefined
+                        },
                         appDataSource,
                         databaseEntities,
                         workspaceId,
@@ -943,7 +956,7 @@ export const executeFlow = async ({
             role: 'apiMessage',
             content: resultText,
             chatflowid,
-            chatType: isEvaluation ? ChatType.EVALUATION : isInternal ? ChatType.INTERNAL : ChatType.EXTERNAL,
+            chatType: chatType || (isEvaluation ? ChatType.EVALUATION : isInternal ? ChatType.INTERNAL : ChatType.EXTERNAL),
             chatId,
             memoryType,
             sessionId
@@ -953,6 +966,7 @@ export const executeFlow = async ({
         if (usedToolsToSave?.length) apiMessage.usedTools = JSON.stringify(usedToolsToSave)
         if (result?.fileAnnotations) apiMessage.fileAnnotations = JSON.stringify(result.fileAnnotations)
         if (result?.artifacts) apiMessage.artifacts = JSON.stringify(result.artifacts)
+        if (result?.action) apiMessage.action = typeof result.action === 'string' ? result.action : JSON.stringify(result.action)
         if (chatflow.followUpPrompts) {
             const followUpPromptsConfig = JSON.parse(chatflow.followUpPrompts)
             const followUpPrompts = await generateFollowUpPrompts(followUpPromptsConfig, apiMessage.content, {
@@ -1067,12 +1081,14 @@ const checkIfStreamValid = async (
  * @param {Request} req
  * @param {boolean} isInternal
  */
-export const utilBuildChatflow = async (req: Request, isInternal: boolean = false): Promise<any> => {
+export const utilBuildChatflow = async (req: Request, isInternal: boolean = false, chatType?: ChatType): Promise<any> => {
     const appServer = getRunningExpressApp()
 
     const chatflowid = req.params.id
     logger.info(
-        `[chatflow] Building flow id=${chatflowid} chatId=${req.body?.chatId ?? req.body?.overrideConfig?.sessionId ?? '(new)'} isInternal=${isInternal}`
+        `[chatflow] Building flow id=${chatflowid} chatId=${
+            req.body?.chatId ?? req.body?.overrideConfig?.sessionId ?? '(new)'
+        } isInternal=${isInternal}`
     )
 
     // Check if chatflow exists
@@ -1158,6 +1174,7 @@ export const utilBuildChatflow = async (req: Request, isInternal: boolean = fals
             cachePool: appServer.cachePool,
             componentNodes: appServer.nodesPool.componentNodes,
             isTool, // used to disable streaming if incoming request its from ChatflowTool
+            chatType,
             usageCacheManager: appServer.usageCacheManager,
             orgId,
             workspaceId,

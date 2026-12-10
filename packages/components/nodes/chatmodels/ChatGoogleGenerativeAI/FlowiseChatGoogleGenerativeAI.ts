@@ -183,7 +183,11 @@ export interface GoogleGenerativeAIChatInput extends BaseChatModelParams, Pick<G
     aspectRatio?: string
     /** Thinking budget for Gemini 2.5 thinking models. Supports -1 (dynamic), 0 (off), or positive integers. */
     thinkingBudget?: number
+    /** Thinking level for Gemini 3+ models. Takes precedence over thinkingBudget (the API rejects both). */
+    thinkingLevel?: GeminiThinkingLevel
 }
+
+export type GeminiThinkingLevel = 'LOW' | 'MEDIUM' | 'HIGH'
 
 /**
  * Google Generative AI chat model integration.
@@ -610,6 +614,7 @@ export class LangchainChatGoogleGenerativeAI
 
     aspectRatio?: string
     thinkingBudget?: number
+    thinkingLevel?: GeminiThinkingLevel
 
     private client: GenerativeModel
 
@@ -680,6 +685,7 @@ export class LangchainChatGoogleGenerativeAI
         this.json = fields.json
         this.aspectRatio = fields.aspectRatio
         this.thinkingBudget = fields.thinkingBudget
+        this.thinkingLevel = fields.thinkingLevel
 
         this.client = new GenerativeAI(this.apiKey).getGenerativeModel(
             {
@@ -699,30 +705,27 @@ export class LangchainChatGoogleGenerativeAI
                 baseUrl: fields.baseUrl
             }
         )
-        if (this.thinkingBudget !== undefined) {
-            // API only returns thought parts in candidates when includeThoughts is true (see Gemini thinking docs).
-            // thinkingBudget 0 turns extended thinking off; do not request thought summaries in that case.
-            const thinkingConfig: { thinkingBudget: number; includeThoughts?: boolean } = {
-                thinkingBudget: this.thinkingBudget
-            }
-            if (this.thinkingBudget !== 0) {
-                thinkingConfig.includeThoughts = true
-            }
-            ;(this.client.generationConfig as Record<string, unknown>).thinkingConfig = thinkingConfig
-        }
+        this._applyThinkingConfig()
         this.streamUsage = fields.streamUsage ?? this.streamUsage
     }
 
     useCachedContent(cachedContent: CachedContent, modelParams?: ModelParams, requestOptions?: RequestOptions): void {
         if (!this.apiKey) return
         this.client = new GenerativeAI(this.apiKey).getGenerativeModelFromCachedContent(cachedContent, modelParams, requestOptions)
-        if (this.thinkingBudget !== undefined) {
-            const thinkingConfig: { thinkingBudget: number; includeThoughts?: boolean } = {
-                thinkingBudget: this.thinkingBudget
-            }
-            if (this.thinkingBudget !== 0) {
-                thinkingConfig.includeThoughts = true
-            }
+        this._applyThinkingConfig()
+    }
+
+    private _applyThinkingConfig(): void {
+        // API only returns thought parts in candidates when includeThoughts is true (see Gemini thinking docs).
+        // thinkingBudget 0 turns extended thinking off; do not request thought summaries in that case.
+        let thinkingConfig: { thinkingBudget?: number; thinkingLevel?: GeminiThinkingLevel; includeThoughts?: boolean } | undefined
+        if (this.thinkingLevel) {
+            thinkingConfig = { thinkingLevel: this.thinkingLevel, includeThoughts: true }
+        } else if (this.thinkingBudget !== undefined) {
+            thinkingConfig = { thinkingBudget: this.thinkingBudget }
+            if (this.thinkingBudget !== 0) thinkingConfig.includeThoughts = true
+        }
+        if (thinkingConfig) {
             ;(this.client.generationConfig as Record<string, unknown>).thinkingConfig = thinkingConfig
         }
     }
@@ -1229,11 +1232,13 @@ export class ChatGoogleGenerativeAI extends LangchainChatGoogleGenerativeAI impl
         for await (const chunk of stream.stream) {
             const completionIdx = index
             const chunkResult = await convertResponseContentToChatGenerationChunk(chunk, {
-                usageMetadata: chunk.usageMetadata ? {
-                    input_tokens: chunk.usageMetadata.promptTokenCount ?? 0,
-                    output_tokens: chunk.usageMetadata.candidatesTokenCount ?? 0,
-                    total_tokens: chunk.usageMetadata.totalTokenCount ?? 0
-                } : undefined,
+                usageMetadata: chunk.usageMetadata
+                    ? {
+                          input_tokens: chunk.usageMetadata.promptTokenCount ?? 0,
+                          output_tokens: chunk.usageMetadata.candidatesTokenCount ?? 0,
+                          total_tokens: chunk.usageMetadata.totalTokenCount ?? 0
+                      }
+                    : undefined,
                 index,
                 chatflowid: this.flowContext?.chatflowid,
                 orgId: this.flowContext?.orgId,

@@ -8,8 +8,8 @@
 export function openAIReasoningParamsApplyToModel(model: string | undefined): boolean {
     if (!model) return false
     if (/^o\d/i.test(model)) return true
-    if (/^gpt-5/i.test(model)) return true
-    return /^gpt-6/i.test(model)
+    if (/^gpt-[56]/i.test(model)) return !/-chat/i.test(model)
+    return false
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -43,7 +43,10 @@ export function patchInnerOpenAIReasoningDelegates(llm: object): void {
         const inner = (llm as Record<string, unknown>)[key]
         if (!inner || typeof inner !== 'object') continue
         const bearer = inner as { model?: string; reasoning?: unknown; _getReasoningParams?: (opts: unknown) => unknown }
-        bearer._getReasoningParams = function flowisePatchedReasoningParams(this: { model?: string; reasoning?: unknown }, options?: unknown) {
+        bearer._getReasoningParams = function flowisePatchedReasoningParams(
+            this: { model?: string; reasoning?: unknown },
+            options?: unknown
+        ) {
             return flowiseMergeOpenAIReasoningParams(this, options)
         }
     }

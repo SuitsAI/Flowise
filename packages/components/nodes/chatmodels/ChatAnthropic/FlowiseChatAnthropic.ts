@@ -1,13 +1,17 @@
 import { AnthropicInput, ChatAnthropic as LangchainChatAnthropic } from '@langchain/anthropic'
 import { type BaseChatModelParams } from '@langchain/core/language_models/chat_models'
 import { CallbackManagerForLLMRun } from '@langchain/core/callbacks/manager'
-import { type BaseMessage, type MessageContentComplex } from '@langchain/core/messages'
+import { type BaseMessage, type ContentBlock } from '@langchain/core/messages'
 import { type ChatResult, type ChatGenerationChunk } from '@langchain/core/outputs'
 import { IVisionChatModal, IMultiModalOption } from '../../../src'
-import { rejectsSamplingParams, stripSamplingParams, supportsServerSideFallback } from './anthropicModelCompat'
+import {
+    rejectsSamplingParams,
+    requiresAlwaysOnThinking,
+    requiresBetweenToolsThinking,
+    stripSamplingParams,
+    supportsServerSideFallback
+} from './anthropicModelCompat'
 
-const DEFAULT_IMAGE_MODEL = 'claude-3-5-haiku-latest'
-const DEFAULT_IMAGE_MAX_TOKEN = 2048
 const CACHE_CONTROL = { type: 'ephemeral' as const, ttl: '5m' as const }
 /** Put this in your system prompt to mark the cache boundary: only the text *before* it is cached. Put dynamic content (e.g. date) *after* it. */
 const CACHE_BOUNDARY_MARKER = '\n---\n'
@@ -37,39 +41,26 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
         this.automaticConversationCaching = automaticConversationCaching ?? true
     }
 
-    revertToOriginalModel(): void {
-        this.modelName = this.configuredModel
-        this.maxTokens = this.configuredMaxToken
-    }
-
     setMultiModalOption(multiModalOption: IMultiModalOption): void {
         this.multiModalOption = multiModalOption
     }
 
-    setVisionModel(): void {
-        if (!this.modelName.startsWith('claude-3')) {
-            this.modelName = DEFAULT_IMAGE_MODEL
-            this.maxTokens = this.configuredMaxToken ? this.configuredMaxToken : DEFAULT_IMAGE_MAX_TOKEN
-        }
-    }
-
     /**
-     * Override invocationParams to sanitize Langchain's sentinel defaults before sending to the API.
+     * Override invocationParams to sanitize sampling and thinking params before sending to the API.
      *
-     * Langchain's ChatAnthropic defaults topP and topK to -1 as "unset" sentinels, but the
-     * Anthropic API rejects -1 on newer models (e.g. claude-sonnet-4-6). Additionally, some
-     * models reject requests where both temperature and top_p are present simultaneously.
-     * Claude Sonnet 5 and Opus 4.7+ reject any non-default sampling parameters entirely.
+     * Some models reject requests where both temperature and top_p are present simultaneously,
+     * and Claude Sonnet 5 and Opus 4.7+ reject any non-default sampling parameters entirely.
      *
      * Rules applied here:
-     *  - Strip top_p / top_k when they are -1 (Langchain's unset sentinel).
+     *  - Strip top_p / top_k when unset (or -1, the unset sentinel of older LangChain versions).
      *  - If a valid top_p (0–1) is being sent, also strip temperature (mutually exclusive on newer models).
      *  - Omit all sampling params for Sonnet 5 / Opus 4.7+.
+     *  - Drop LangChain's default `thinking: { type: "disabled" }` on models that reject it.
      */
     // @ts-ignore – return type intentionally widened; base class uses a complex intersection type that varies across langchain versions
     invocationParams(options?: this['ParsedCallOptions']): Record<string, unknown> {
         const params = super.invocationParams(options) as Record<string, unknown>
-        const modelName = this.modelName || this.configuredModel
+        const modelName = this.model || this.configuredModel
 
         if (rejectsSamplingParams(modelName)) {
             stripSamplingParams(params)
@@ -88,6 +79,9 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
         const thinking = params['thinking'] as { type?: string; display?: string } | undefined
         if (thinking?.type === 'adaptive' && thinking.display !== 'summarized') {
             thinking.display = 'summarized'
+        }
+        if (thinking?.type === 'disabled' && (requiresAlwaysOnThinking(modelName) || requiresBetweenToolsThinking(modelName))) {
+            delete params['thinking']
         }
 
         // `fallbacks` is only valid on models with the refusal classifier.
@@ -180,9 +174,7 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
             if (content.length === message.content.length) continue
             const onlyText =
                 content.length > 0 &&
-                content.every(
-                    (block) => typeof block === 'object' && block !== null && (block as { type?: string }).type === 'text'
-                )
+                content.every((block) => typeof block === 'object' && block !== null && (block as { type?: string }).type === 'text')
             if (onlyText) {
                 const text = content.map((block) => (block as { text?: string }).text ?? '').join('')
                 message.content = text
@@ -195,11 +187,12 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
 
     /** Logs cache-related state when prompt caching is enabled (visible in Flowise server logs). */
     private _logCacheDebug(modifiedMessages: BaseMessage[], result: ChatResult): void {
-        const systemMsg = modifiedMessages.find((m) => (m as any)._getType?.() === 'system' || (m as any).constructor?.name === 'SystemMessage')
+        const systemMsg = modifiedMessages.find(
+            (m) => (m as any)._getType?.() === 'system' || (m as any).constructor?.name === 'SystemMessage'
+        )
         const systemContent = systemMsg?.content
         const hasCacheControlOnSystem =
-            Array.isArray(systemContent) &&
-            (systemContent as any[]).some((b: any) => b?.cache_control?.type === 'ephemeral')
+            Array.isArray(systemContent) && (systemContent as any[]).some((b: any) => b?.cache_control?.type === 'ephemeral')
         const gen = result.generations?.[0]?.message as any
         const usage = gen?.response_metadata?.usage ?? gen?.usage_metadata
         const cacheRead = usage?.cache_read_input_tokens ?? usage?.input_token_details?.cache_read ?? 0
@@ -208,7 +201,7 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
             cache_control_on_system: hasCacheControlOnSystem,
             automatic_conversation_caching: this.automaticConversationCaching,
             response_has_usage: !!usage,
-            response_has_response_metadata_usage: !!(gen?.response_metadata?.usage),
+            response_has_response_metadata_usage: !!gen?.response_metadata?.usage,
             cache_read_input_tokens: cacheRead,
             cache_creation_input_tokens: cacheCreation,
             input_tokens: usage?.input_tokens
@@ -245,8 +238,7 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
                 input_tokens: existing.input_tokens ?? raw.input_tokens,
                 output_tokens: existing.output_tokens ?? raw.output_tokens,
                 total_tokens:
-                    existing.total_tokens ??
-                    (existing.input_tokens ?? raw.input_tokens) + (existing.output_tokens ?? raw.output_tokens),
+                    existing.total_tokens ?? (existing.input_tokens ?? raw.input_tokens) + (existing.output_tokens ?? raw.output_tokens),
                 cache_read_input_tokens: cacheRead,
                 cache_creation_input_tokens: cacheCreation,
                 input_token_details: {
@@ -271,8 +263,8 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
         // Clone messages to avoid mutating originals
         const cloned = messages.map((msg) => {
             const clone = msg.constructor
-                // @ts-ignore - BaseMessage subclasses accept fields in constructor
-                ? new (msg.constructor as any)({ ...msg, content: this._cloneContent(msg.content) })
+                ? // @ts-ignore - BaseMessage subclasses accept fields in constructor
+                  new (msg.constructor as any)({ ...msg, content: this._cloneContent(msg.content) })
                 : msg
             return clone as BaseMessage
         })
@@ -324,8 +316,10 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
         for (const msg of messages) {
             if (!this._isContentEmpty(msg.content)) continue
             const role = (msg as any)._getType?.() ?? (msg as any).constructor?.name ?? ''
-            if (role === 'assistant' && msg === messages[messages.length - 1]) continue // optional final assistant may be empty
-            ;(msg as any).content = typeof msg.content === 'string' ? EMPTY_CONTENT_PLACEHOLDER : [{ type: 'text', text: EMPTY_CONTENT_PLACEHOLDER }]
+            if (role === 'assistant' && msg === messages[messages.length - 1])
+                continue // optional final assistant may be empty
+            ;(msg as any).content =
+                typeof msg.content === 'string' ? EMPTY_CONTENT_PLACEHOLDER : [{ type: 'text', text: EMPTY_CONTENT_PLACEHOLDER }]
         }
     }
 
@@ -341,12 +335,12 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
                 const stable = message.content.slice(0, idx).trimEnd()
                 const dynamic = message.content.slice(idx + CACHE_BOUNDARY_MARKER.length).trim()
                 message.content = [
-                    { type: 'text', text: this._nonEmptyText(stable), cache_control: CACHE_CONTROL } as MessageContentComplex,
-                    ...(dynamic ? [{ type: 'text', text: dynamic } as MessageContentComplex] : [])
+                    { type: 'text', text: this._nonEmptyText(stable), cache_control: CACHE_CONTROL } as ContentBlock,
+                    ...(dynamic ? [{ type: 'text', text: dynamic } as ContentBlock] : [])
                 ]
             } else {
                 message.content = [
-                    { type: 'text', text: this._nonEmptyText(message.content), cache_control: CACHE_CONTROL } as MessageContentComplex
+                    { type: 'text', text: this._nonEmptyText(message.content), cache_control: CACHE_CONTROL } as ContentBlock
                 ]
             }
         } else if (Array.isArray(message.content) && message.content.length > 0) {

@@ -27,7 +27,7 @@ class ChatAnthropic_ChatModels implements INode {
     inputs: INodeParams[]
 
     constructor() {
-        this.label = 'ChatAnthropic'
+        this.label = 'Anthropic Claude'
         this.name = 'chatAnthropic'
         this.version = 10
         this.type = 'ChatAnthropic'
@@ -53,7 +53,7 @@ class ChatAnthropic_ChatModels implements INode {
                 name: 'modelName',
                 type: 'asyncOptions',
                 loadMethod: 'listModels',
-                default: 'claude-3-haiku'
+                default: 'claude-haiku-4-5'
             },
             {
                 label: 'Temperature',
@@ -251,25 +251,25 @@ class ChatAnthropic_ChatModels implements INode {
         if (cache) obj.cache = cache
 
         if (effort && supportsEffort(modelName)) {
-            // `effort` is nested under `output_config` in the Anthropic API (not a top-level field);
-            // not yet modeled in @langchain/anthropic's AnthropicInput, but invocationKwargs is spread
-            // last into invocationParams() so it passes through untouched.
-            obj.invocationKwargs = { ...obj.invocationKwargs, output_config: { effort } }
+            // The SDK's effort type predates 'xhigh'; the value is passed through to the API as-is
+            obj.outputConfig = { effort: effort as NonNullable<NonNullable<AnthropicInput['outputConfig']>['effort']> }
         }
 
         const thinking = buildThinkingConfig(modelName, extendedThinking ?? false, budgetTokens, effort)
         if (thinking) {
-            // @ts-ignore – adaptive/disabled types added in newer Anthropic API; LangChain types may lag
+            // @ts-ignore – between_tools is newer than the SDK's thinking types
             obj.thinking = thinking
-            if (thinking.type === 'enabled') {
+            if (thinking.type === 'enabled' || thinking.type === 'adaptive') {
+                // LangChain throws when sampling params are set alongside enabled/adaptive thinking
                 delete obj.temperature
+                delete obj.topP
+                delete obj.topK
             }
         }
 
         // Opt-in: off unless explicitly enabled. Only models with the refusal
         // classifier accept the parameter; others would be rejected with a 400.
-        const fallbackModel =
-            fallbackModelInput === '' ? '' : fallbackModelInput || DEFAULT_REFUSAL_FALLBACK_MODEL
+        const fallbackModel = fallbackModelInput === '' ? '' : fallbackModelInput || DEFAULT_REFUSAL_FALLBACK_MODEL
         const enableServerSideFallback =
             serverSideFallback === true && supportsServerSideFallback(modelName) && !!fallbackModel && fallbackModel !== modelName
         if (enableServerSideFallback) {
@@ -288,11 +288,7 @@ class ChatAnthropic_ChatModels implements INode {
         }
 
         if (betaValues.size > 0) {
-            obj.clientOptions = {
-                defaultHeaders: {
-                    'anthropic-beta': Array.from(betaValues).join(',')
-                }
-            }
+            obj.betas = Array.from(betaValues) as AnthropicInput['betas']
         }
 
         const multiModalOption: IMultiModalOption = {

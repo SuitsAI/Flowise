@@ -15,9 +15,7 @@ function reasoningTextFromBlock(block: Record<string, unknown>): string {
     if (typeof block.thinking === 'string') return block.thinking
     if (typeof block.summary === 'string') return block.summary
     if (Array.isArray(block.summary)) {
-        const summaryText = (block.summary as Record<string, unknown>[])
-            .map((s) => (typeof s?.text === 'string' ? s.text : ''))
-            .join('')
+        const summaryText = (block.summary as Record<string, unknown>[]).map((s) => (typeof s?.text === 'string' ? s.text : '')).join('')
         if (summaryText) return summaryText
     }
     // Anthropic/LC sometimes keep the API delta subtype on the block before normalization
@@ -27,7 +25,25 @@ function reasoningTextFromBlock(block: Record<string, unknown>): string {
     return ''
 }
 
-function appendFromContentBlocks(messageChunk: AIMessageChunk | undefined, reasoningDelta: string, textDelta: string): { r: string; t: string } {
+/** Renders Gemini code-execution blocks (`executableCode` / `codeExecutionResult`) as markdown answer text. */
+export function formatCodeExecutionBlock(block: Record<string, unknown>): string {
+    if (block.type === 'executableCode' && block.executableCode) {
+        const { language, code } = block.executableCode as { language?: string; code?: string }
+        return `\n\`\`\`${language?.toLowerCase() || 'python'}\n${code ?? ''}\n\`\`\`\n`
+    }
+    if (block.type === 'codeExecutionResult' && block.codeExecutionResult) {
+        const { outcome = 'OUTCOME_OK', output = '' } = block.codeExecutionResult as { outcome?: string; output?: string }
+        if (outcome !== 'OUTCOME_OK') return `**Code Execution Error:**\n\`\`\`\n${output}\n\`\`\`\n`
+        if (output) return `**Code Output:**\n\`\`\`\n${output}\n\`\`\`\n`
+    }
+    return ''
+}
+
+function appendFromContentBlocks(
+    messageChunk: AIMessageChunk | undefined,
+    reasoningDelta: string,
+    textDelta: string
+): { r: string; t: string } {
     let r = reasoningDelta
     let t = textDelta
     const blocks = (messageChunk as { contentBlocks?: unknown })?.contentBlocks
@@ -85,6 +101,8 @@ export function extractLLMStreamDeltas(
                     reasoningDelta += reasoningTextFromBlock(block)
                 } else if (type === 'text') {
                     textDelta += typeof block.text === 'string' ? block.text : ''
+                } else {
+                    textDelta += formatCodeExecutionBlock(block)
                 }
             }
         } else if (typeof c === 'string' && c.length > 0) {

@@ -4,7 +4,8 @@ import { BaseCache } from '@langchain/core/caches'
 import { ICommonObject, IMultiModalOption, INode, INodeData, INodeOptionsValue, INodeParams } from '../../../src/Interface'
 import { getModels, MODEL_TYPE } from '../../../src/modelLoader'
 import { getBaseClasses, getCredentialData, getCredentialParam } from '../../../src/utils'
-import { ChatGoogleGenerativeAI, GoogleGenerativeAIChatInput } from './FlowiseChatGoogleGenerativeAI'
+import { checkDenyList } from '../../../src/httpSecurity'
+import { ChatGoogleGenerativeAI, GeminiThinkingLevel, GoogleGenerativeAIChatInput } from './FlowiseChatGoogleGenerativeAI'
 
 class GoogleGenerativeAI_ChatModels implements INode {
     label: string
@@ -19,7 +20,7 @@ class GoogleGenerativeAI_ChatModels implements INode {
     inputs: INodeParams[]
 
     constructor() {
-        this.label = 'ChatGoogleGenerativeAI'
+        this.label = 'Google Gemini'
         this.name = 'chatGoogleGenerativeAI'
         this.version = 3.1
         this.type = 'ChatGoogleGenerativeAI'
@@ -185,6 +186,20 @@ class GoogleGenerativeAI_ChatModels implements INode {
                 additionalParams: true
             },
             {
+                label: 'Thinking Level',
+                name: 'thinkingLevel',
+                type: 'options',
+                description:
+                    'Recommended for Gemini 3+ models: adjusts reasoning effort and requests thought summaries. Takes precedence over Thinking Budget when both are set.',
+                options: [
+                    { label: 'Low', name: 'LOW' },
+                    { label: 'Medium', name: 'MEDIUM' },
+                    { label: 'High', name: 'HIGH' }
+                ],
+                optional: true,
+                additionalParams: true
+            },
+            {
                 label: 'Base URL',
                 name: 'baseUrl',
                 type: 'string',
@@ -237,6 +252,7 @@ class GoogleGenerativeAI_ChatModels implements INode {
         const streaming = nodeData.inputs?.streaming as boolean
         const baseUrl = nodeData.inputs?.baseUrl as string | undefined
         const thinkingBudget = nodeData.inputs?.thinkingBudget as string
+        const thinkingLevel = nodeData.inputs?.thinkingLevel as GeminiThinkingLevel | undefined
 
         const allowImageUploads = nodeData.inputs?.allowImageUploads as boolean
         const aspectRatio = nodeData.inputs?.aspectRatio as string
@@ -256,7 +272,11 @@ class GoogleGenerativeAI_ChatModels implements INode {
         if (topK) obj.topK = parseFloat(topK)
         if (cache) obj.cache = cache
         if (temperature) obj.temperature = parseFloat(temperature)
-        if (baseUrl) obj.baseUrl = baseUrl
+        if (baseUrl) {
+            await checkDenyList(baseUrl)
+            obj.baseUrl = baseUrl
+        }
+        if (thinkingLevel) obj.thinkingLevel = thinkingLevel
         if (aspectRatio) obj.aspectRatio = aspectRatio
         if (thinkingBudget !== undefined && thinkingBudget !== null && String(thinkingBudget).trim() !== '') {
             obj.thinkingBudget = parseInt(String(thinkingBudget), 10)
@@ -298,7 +318,7 @@ class GoogleGenerativeAI_ChatModels implements INode {
 
         const model = new ChatGoogleGenerativeAI(nodeData.id, obj)
         model.setMultiModalOption(multiModalOption)
-        
+
         // Set flow context if available
         if (options.chatflowid && options.orgId && options.chatId) {
             model.setFlowContext({

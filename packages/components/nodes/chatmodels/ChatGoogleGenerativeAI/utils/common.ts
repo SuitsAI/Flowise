@@ -590,7 +590,8 @@ export function mapGenerateContentResultToChatResult(
     const functionCalls = response.functionCalls()
     const [candidate] = response.candidates
     const { content: candidateContent, ...generationInfo } = candidate
-    let content: MessageContent | undefined
+    // Gemini parts (functionCall, inlineData, ...) are kept as-is and don't fit core's ContentBlock union
+    let content: string | any[] | undefined
     const artifacts: any[] = []
     
     // Extract thought signatures from parts
@@ -785,7 +786,8 @@ export async function convertResponseContentToChatGenerationChunk(
     const functionCalls = response.functionCalls()
     const [candidate] = response.candidates
     const { content: candidateContent, ...generationInfo } = candidate
-    let content: MessageContent | undefined
+    // Gemini parts (functionCall, inlineData, ...) are kept as-is and don't fit core's ContentBlock union
+    let content: string | any[] | undefined
     
     // Extract thought signatures from parts for streaming
     const thoughtSignatures: Record<string, string> = {}

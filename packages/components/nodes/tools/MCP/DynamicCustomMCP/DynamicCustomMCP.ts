@@ -1,5 +1,5 @@
 import { Tool, tool } from '@langchain/core/tools'
-import { z } from 'zod'
+import { z } from 'zod/v3'
 import hash from 'object-hash'
 import { ICommonObject, INode, INodeData, INodeOptionsValue, INodeParams } from '../../../../src/Interface'
 import { MCPToolkit } from '../core'

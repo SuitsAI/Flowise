@@ -19,7 +19,7 @@ RUN apk update && \
         pango-dev \
         chromium \
         curl && \
-    npm install -g pnpm@10.8.0
+    npm install -g pnpm@10.26.0
 
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
@@ -31,9 +31,9 @@ WORKDIR /usr/src/flowise
 # Copy app source
 COPY . .
 
-# Install dependencies and build
+# Install dependencies and build (excluding sdk packages not needed for Docker)
 RUN pnpm install && \
-    pnpm build
+    pnpm build:docker
 
 # Give the node user ownership of the application files
 RUN chown -R node:node .

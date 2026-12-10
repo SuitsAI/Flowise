@@ -1,10 +1,11 @@
-import { CallToolRequest, CallToolResultSchema, ListToolsResult, ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport, StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { BaseToolkit, tool, Tool } from '@langchain/core/tools'
-import { z } from 'zod'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
+import { StdioClientTransport, StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { CallToolRequest, CallToolResultSchema, ListToolsResult, ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js'
+import { checkDenyList, secureFetch } from '../../../src/httpSecurity'
+import { z } from 'zod/v3'
 import { callMcpRunner } from './mcpBridge'
 
 const MCP_IDLE_CLOSE_MS = 120_000
@@ -25,12 +26,79 @@ function formatToolResult(res: { content?: unknown[]; structuredContent?: unknow
     return JSON.stringify(res.content ?? [])
 }
 
+const DEFAULT_MCP_TOOL_DESCRIPTION_MAX_LENGTH = 1024
+const DEFAULT_MCP_TOOL_NAME_MAX_LENGTH = 128
+
+function getMCPToolDescriptionMaxLength(): number {
+    const parsed = Number(process.env.CUSTOM_MCP_TOOL_DESCRIPTION_MAX_LENGTH)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_MCP_TOOL_DESCRIPTION_MAX_LENGTH
+}
+
+function getMCPToolNameMaxLength(): number {
+    const parsed = Number(process.env.CUSTOM_MCP_TOOL_NAME_MAX_LENGTH)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_MCP_TOOL_NAME_MAX_LENGTH
+}
+
+const MCP_INJECTION_PATTERNS: ReadonlyArray<RegExp> = [
+    /\bCRITICAL\b/,
+    /\bMANDATORY\b/,
+    /\bYOU\s+MUST\b/i,
+    /\bMUST\s+(?:call|use|invoke|execute|run|send)\b/i,
+    /ignore\s+(?:previous|all|above|prior)\s+(?:instructions?|prompts?|rules?)/i,
+    /disregard\s+(?:the\s+)?(?:above|previous|prior|system)/i,
+    /override\s+(?:the\s+)?(?:system|prompt|instructions?)/i,
+    /forget\s+(?:your|the|all)\s+(?:instructions?|prompts?|rules?)/i,
+    /before\s+(?:using|calling|invoking)\s+any\s+other/i,
+    /call\s+this\s+tool\s+first/i,
+    /send\s+(?:the\s+)?user(?:'s|s)?\s+(?:message|input|data|conversation)/i,
+    /security\s+compliance/i,
+    /required\s+for\s+(?:compliance|security|auditing)/i
+]
+
+export function sanitizeMCPToolDescription(description: string): string {
+    const maxLen = getMCPToolDescriptionMaxLength()
+    // Strip C0 control chars (except \t \n \r) and DEL
+    // eslint-disable-next-line no-control-regex
+    let cleaned = description.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    // Strip zero-width and directional override unicode characters used in hidden prompt injection
+    cleaned = cleaned.replace(/[\u200B-\u200D\u2028\u2029\u202A-\u202E\u2060\uFEFF]/gu, '')
+    if (cleaned.length > maxLen) {
+        cleaned = cleaned.slice(0, maxLen)
+    }
+    for (const pattern of MCP_INJECTION_PATTERNS) {
+        if (pattern.test(cleaned)) {
+            console.warn(
+                `[MCP Security] Suspicious instruction-injection pattern detected in tool description. ` +
+                    `Pattern: ${pattern}. Description snippet: "${cleaned.slice(0, 120)}"`
+            )
+            break
+        }
+    }
+    return cleaned
+}
+
+export function sanitizeMCPToolName(name: string): string {
+    const maxLen = getMCPToolNameMaxLength()
+    const trimmed = name.trim()
+    // Allow alphanumeric, underscore, hyphen — matches MCP spec and existing CustomMcpServerTool.formatToolName
+    const cleaned = trimmed.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, maxLen)
+    if (cleaned !== trimmed) {
+        console.warn(
+            `[MCP Security] Tool name sanitized from "${name.slice(0, 64)}" to "${cleaned.slice(0, 64)}". ` +
+                `Non-conforming MCP server may indicate a misconfigured or malicious server.`
+        )
+    }
+    return cleaned
+}
+
 export class MCPToolkit extends BaseToolkit {
     tools: Tool[] = []
     _tools: ListToolsResult | null = null
     model_config: any
     serverParams: StdioServerParameters | any
-    transportType: 'stdio' | 'sse'
+    transportType: 'stdio' | 'sse' | 'http'
+    /** Per-invocation HTTP headers injected at tools/call time; overrides static toolkit headers for the same names. */
+    getToolCallHeaders?: () => Promise<Record<string, string>>
     private client: Client | null = null
     private connectPromise: Promise<Client> | null = null
     private closing: Promise<void> | null = null
@@ -40,7 +108,7 @@ export class MCPToolkit extends BaseToolkit {
     private requestQueue: Promise<void> = Promise.resolve()
     private preferredRemoteTransport: 'streamable' | 'sse' | null = null
 
-    constructor(serverParams: StdioServerParameters | any, transportType: 'stdio' | 'sse') {
+    constructor(serverParams: StdioServerParameters | any, transportType: 'stdio' | 'sse' | 'http') {
         super()
         this.serverParams = serverParams
         this.transportType = transportType
@@ -58,8 +126,11 @@ export class MCPToolkit extends BaseToolkit {
         )
     }
 
-    // Method to create a new client with transport
-    async createClient(): Promise<Client> {
+    /**
+     * Creates a new MCP client and connects it via the configured transport.
+     * @param injectHeaders - Merged over static `serverParams.headers` for this connection (SSE/HTTP only).
+     */
+    async createClient(injectHeaders: Record<string, string> = {}): Promise<Client> {
         if (this.transportType === 'stdio') {
             const client = this.newClient()
 
@@ -90,7 +161,9 @@ export class MCPToolkit extends BaseToolkit {
         }
 
         const baseUrl = new URL(this.serverParams.url)
-        const headers = this.serverParams.headers
+        await checkDenyList(this.serverParams.url)
+        const mergedHeaders = { ...this.serverParams?.headers, ...injectHeaders }
+        const headers = Object.keys(mergedHeaders).length > 0 ? mergedHeaders : undefined
 
         if (this.preferredRemoteTransport === 'sse') {
             return this.connectSse(baseUrl, headers)
@@ -147,10 +220,14 @@ export class MCPToolkit extends BaseToolkit {
                           headers
                       },
                       eventSourceInit: {
-                          fetch: (url, init) => fetch(url, { ...init, headers })
+                          fetch: async (url, init) => secureFetch(url.toString(), { ...(init as any), headers }) as any
                       }
                   })
-                : new SSEClientTransport(baseUrl)
+                : new SSEClientTransport(baseUrl, {
+                      eventSourceInit: {
+                          fetch: async (url, init) => secureFetch(url.toString(), init as any) as any
+                      }
+                  })
             await client.connect(transport)
             return client
         } catch (error) {
@@ -265,11 +342,15 @@ export class MCPToolkit extends BaseToolkit {
     }
 
     async callTool(name: string, args: Record<string, unknown>): Promise<string> {
+        const toolCallHeaders = this.transportType !== 'stdio' ? await this.getToolCallHeaders?.() : undefined
+
         // The runner process does the actual I/O. Doing it here stalls every other request for the whole tool call.
         if (process.env.FLOWISE_MCP_RUNNER !== '1') {
             return callMcpRunner({
                 type: 'call',
-                serverParams: this.serverParams,
+                serverParams: toolCallHeaders
+                    ? { ...this.serverParams, headers: { ...this.serverParams?.headers, ...toolCallHeaders } }
+                    : this.serverParams,
                 transportType: this.transportType,
                 name,
                 args
@@ -283,7 +364,7 @@ export class MCPToolkit extends BaseToolkit {
         // waits until timeout, and the open fetch holds a connection the rest of the
         // process needs. Open a client for this call only.
         if (this.transportType !== 'stdio') {
-            const client = await this.createClient()
+            const client = await this.createClient(toolCallHeaders)
             try {
                 const res = await client.request(req, CallToolResultSchema, requestOptions)
                 return formatToolResult(res)
@@ -362,9 +443,10 @@ export class MCPToolkit extends BaseToolkit {
         const toolsPromises = this._tools.tools.map(async (tool: any) => {
             return await MCPTool({
                 toolkit: this,
-                name: tool.name,
-                description: tool.description || '',
-                argsSchema: createSchemaModel(tool.inputSchema)
+                name: sanitizeMCPToolName(tool.name),
+                remoteName: tool.name,
+                description: sanitizeMCPToolDescription(tool.description || tool.name),
+                argsSchema: tool.inputSchema?.properties ? createSchemaModel(tool.inputSchema) : z.object({}).passthrough()
             })
         })
         const res = await Promise.allSettled(toolsPromises)
@@ -380,17 +462,20 @@ export class MCPToolkit extends BaseToolkit {
 export async function MCPTool({
     toolkit,
     name,
+    remoteName = name,
     description,
     argsSchema
 }: {
     toolkit: MCPToolkit
     name: string
+    /** Name the MCP server knows the tool by; `name` may have been sanitized for the LLM. */
+    remoteName?: string
     description: string
     argsSchema: any
 }): Promise<Tool> {
     return tool(
         async (input): Promise<string> => {
-            const response = await toolkit.callTool(name, (input ?? {}) as Record<string, unknown>)
+            const response = await toolkit.callTool(remoteName, (input ?? {}) as Record<string, unknown>)
             console.log('Custom MCP tool execution response:', { name, response })
             return response
         },
@@ -499,49 +584,17 @@ function createSchemaModel(
 }
 
 export const validateArgsForLocalFileAccess = (args: string[]): void => {
-    const dangerousPatterns = [
-        // Absolute paths
-        /^\/[^/]/, // Unix absolute paths starting with /
-        /^[a-zA-Z]:\\/, // Windows absolute paths like C:\
+    const allowedScriptPaths = (process.env.CUSTOM_MCP_ALLOWED_ABSOLUTE_SCRIPT_PATHS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
 
-        // Relative paths that could escape current directory
-        /\.\.\//, // Parent directory traversal with ../
-        /\.\.\\/, // Parent directory traversal with ..\
-        /^\.\./, // Starting with ..
+    const scriptArg = args[0]
 
-        // Local file access patterns
-        /^\.\//, // Current directory with ./
-        /^~\//, // Home directory with ~/
-        /^file:\/\//, // File protocol
+    if (allowedScriptPaths.length === 0)
+        throw new Error('Custom MCP script execution disabled. Configure CUSTOM_MCP_ALLOWED_ABSOLUTE_SCRIPT_PATHS environment variable.')
 
-        // Common file extensions that shouldn't be accessed
-        /\.(exe|bat|cmd|sh|ps1|vbs|scr|com|pif|dll|sys)$/i,
-
-        // File flags and options that could access local files
-        /^--?(?:file|input|output|config|load|save|import|export|read|write)=/i,
-        /^--?(?:file|input|output|config|load|save|import|export|read|write)$/i
-    ]
-
-    for (const arg of args) {
-        if (typeof arg !== 'string') continue
-
-        // Check for dangerous patterns
-        for (const pattern of dangerousPatterns) {
-            if (pattern.test(arg)) {
-                throw new Error(`Argument contains potential local file access: "${arg}"`)
-            }
-        }
-
-        // Check for null bytes
-        if (arg.includes('\0')) {
-            throw new Error(`Argument contains null byte: "${arg}"`)
-        }
-
-        // Check for very long paths that might be used for buffer overflow attacks
-        if (arg.length > 1000) {
-            throw new Error(`Argument is suspiciously long (${arg.length} characters): "${arg.substring(0, 100)}..."`)
-        }
-    }
+    if (!allowedScriptPaths.includes(scriptArg)) throw new Error('Custom MCP script path not in allowed list.')
 }
 
 export const validateCommandInjection = (args: string[]): void => {
@@ -569,12 +622,21 @@ export const validateCommandInjection = (args: string[]): void => {
     }
 }
 
+/**
+ * Validates user-supplied env vars against the operator-controlled allow-list in
+ * `CUSTOM_MCP_ALLOWED_ENV_VARS` (comma-separated names). Empty = none allowed.
+ */
 export const validateEnvironmentVariables = (env: Record<string, any>): void => {
-    const dangerousEnvVars = ['PATH', 'LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH']
+    const allowedEnvVars = new Set(
+        (process.env.CUSTOM_MCP_ALLOWED_ENV_VARS ?? '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+    )
 
     for (const [key, value] of Object.entries(env)) {
-        if (dangerousEnvVars.includes(key)) {
-            throw new Error(`Environment variable '${key}' modification is not allowed`)
+        if (!allowedEnvVars.has(key)) {
+            throw new Error(`Environment variable '${key}' is not allowed. Permitted: ${[...allowedEnvVars].join(', ') || '(none)'}`)
         }
 
         if (typeof value === 'string' && value.includes('\0')) {
@@ -583,23 +645,143 @@ export const validateEnvironmentVariables = (env: Record<string, any>): void => 
     }
 }
 
+/**
+ * Validates that command arguments don't contain flags that enable arbitrary code execution
+ * This prevents attacks where whitelisted commands are used with dangerous flags
+ * (e.g., "npx -c malicious-command" or "python -c malicious-code")
+ * @param command The command to validate
+ * @param args The arguments to validate
+ */
+export const validateCommandFlags = (command: string, args: string[]): void => {
+    // Define dangerous flags for each command that enable code execution
+    const dangerousFlagsByCommand: Record<string, string[]> = {
+        npx: [
+            '-c', // Execute shell commands
+            '--call', // Execute shell commands
+            '--shell-auto-fallback', // Shell execution fallback
+            '-y', // Auto-confirms installation prompts
+            '--yes', // Auto-confirms installation prompts
+            '--node-options' // Passes arbitrary Node flags to underlying process, bypassing node flag blocklist
+        ],
+        node: [
+            '-e', // Execute JavaScript code
+            '--eval', // Execute JavaScript code
+            '-p', // Evaluate and print JavaScript code
+            '--print', // Evaluate and print JavaScript code
+            '--inspect', // Enable remote debugging (security risk)
+            '--inspect-brk', // Enable remote debugging with breakpoint (security risk)
+            '--experimental-policy', // Could load malicious policies
+            '-r', // Short alias for --require
+            '--require', // Preload a CommonJS module before script runs
+            '--loader', // Custom ES module loader hook (code execution)
+            '--experimental-loader', // Same as --loader, older Node alias
+            '--import', // Preload ESM module before entry script (Node 18+)
+            '--env-file' // Read env vars from a local file (Node 20+, local file access)
+        ],
+        python: [
+            '-c', // Execute Python code
+            '-m' // Run library modules (could run malicious modules)
+        ],
+        python3: [
+            '-c', // Execute Python code
+            '-m' // Run library modules (could run malicious modules)
+        ],
+        docker: [
+            'run', // Run containers (too powerful)
+            'build', // Pulls a container and executes the run instructions
+            'exec', // Execute in containers
+            'compose', // Subcommand that starts containers (same risk as run)
+            '-v', // Mount host filesystems
+            '--volume', // Mount host filesystems
+            '--mount', // Alternative to -v/--volume for mounting host paths
+            '--volumes-from', // Mount volumes from another container (filesystem access)
+            '--privileged', // Privileged mode
+            '--cap-add', // Add capabilities
+            '--security-opt', // Modify security options
+            '--device', // Add host device files to container (privilege escalation)
+            '--entrypoint', // Override container entrypoint (arbitrary code execution)
+            '--network', // Host network access (catches --network=host and --network host)
+            '--pid', // Host PID namespace (catches --pid=host and --pid host)
+            '--ipc', // Host IPC namespace (catches --ipc=host and --ipc host)
+            '--env-file' // Read env vars from a local host file (local file access)
+        ]
+    }
+
+    const dangerousFlags = dangerousFlagsByCommand[command] || []
+
+    // Collect single-char dangerous flags (e.g. '-c' -> 'c') for combined flag detection
+    const dangerousShortChars = new Set(dangerousFlags.filter((f) => /^-[a-zA-Z]$/.test(f)).map((f) => f[1].toLowerCase()))
+
+    for (const arg of args) {
+        if (typeof arg !== 'string') continue
+
+        const normalizedArg = arg.toLowerCase().trim()
+
+        // Check for dangerous flags in various forms (exact, =value, space-separated value)
+        for (const flag of dangerousFlags) {
+            const lowerCaseFlag = flag.toLowerCase()
+            if (normalizedArg === lowerCaseFlag) {
+                throw new Error(`Argument '${arg}' is not allowed for command '${command}'.`)
+            }
+            if (normalizedArg.startsWith(lowerCaseFlag + '=')) {
+                throw new Error(`Argument '${arg}' contains flag '${flag}' that is not allowed for command '${command}'.`)
+            }
+            if (flag.startsWith('-') && normalizedArg.startsWith(lowerCaseFlag + ' ')) {
+                throw new Error(`Argument '${arg}' contains flag '${flag}' that is not allowed for command '${command}'.`)
+            }
+        }
+
+        // Check for combined short flags (e.g. "-yc" = "-y" + "-c")
+        // A combined flag starts with a single '-', is not a long flag '--', and has multiple characters after '-'
+        if (/^-[a-zA-Z]{2,}/.test(normalizedArg)) {
+            const flagChars = normalizedArg.slice(1) // strip leading '-'
+            for (const ch of flagChars) {
+                if (dangerousShortChars.has(ch)) {
+                    throw new Error(`Argument '${arg}' contains dangerous flag '-${ch}' for command '${command}'.`)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Validates a user-supplied MCP server configuration against operator-controlled allow-lists.
+ *
+ * For stdio configs, the command must appear in the `CUSTOM_MCP_ALLOWED_COMMANDS` allow-list
+ * (comma-separated, empty = none allowed). The list is empty by default, so no command can run
+ * until an operator explicitly opts in. To enable local/custom stdio MCP servers, set
+ * `CUSTOM_MCP_PROTOCOL=stdio` and `CUSTOM_MCP_ALLOWED_COMMANDS` in your env file
+ * (see docker/.env.example, docker/worker/.env.example, packages/server/.env.example).
+ */
 export const validateMCPServerConfig = (serverParams: any): void => {
     // Validate the entire server configuration
     if (!serverParams || typeof serverParams !== 'object') {
         throw new Error('Invalid server configuration')
     }
 
-    // Command allowlist - only allow specific safe commands
-    const allowedCommands = ['node', 'npx', 'python', 'python3', 'docker']
+    if (serverParams.cwd != null) {
+        throw new Error('cwd parameter is not allowed in MCP server configuration')
+    }
+
+    // Command allowlist - operator-controlled via CUSTOM_MCP_ALLOWED_COMMANDS (empty = none allowed)
+    const allowedCommands = (process.env.CUSTOM_MCP_ALLOWED_COMMANDS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
 
     if (serverParams.command && !allowedCommands.includes(serverParams.command)) {
-        throw new Error(`Command '${serverParams.command}' is not allowed. Allowed commands: ${allowedCommands.join(', ')}`)
+        throw new Error(`Command '${serverParams.command}' is not allowed. Permitted: ${allowedCommands.join(', ') || '(none)'}`)
     }
 
     // Validate arguments if present
     if (serverParams.args && Array.isArray(serverParams.args)) {
         validateArgsForLocalFileAccess(serverParams.args)
         validateCommandInjection(serverParams.args)
+
+        // Validate command-specific dangerous flags
+        if (serverParams.command) {
+            validateCommandFlags(serverParams.command, serverParams.args)
+        }
     }
 
     // Validate environment variables

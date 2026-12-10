@@ -1,5 +1,5 @@
 import { DataSource } from 'typeorm'
-import { z } from 'zod'
+import { z } from 'zod/v3'
 import { RunnableConfig } from '@langchain/core/runnables'
 import { CallbackManagerForToolRun, Callbacks, CallbackManager, parseCallbackConfigArg } from '@langchain/core/callbacks/manager'
 import { StructuredTool } from '@langchain/core/tools'
@@ -311,9 +311,7 @@ class ChatflowTool extends StructuredTool {
         }
         // parseCallbackConfigArg returns BaseCallbackConfig which omits signal
         const parentSignal =
-            configArg && !Array.isArray(configArg) && typeof configArg === 'object'
-                ? (configArg as RunnableConfig).signal
-                : undefined
+            configArg && !Array.isArray(configArg) && typeof configArg === 'object' ? (configArg as RunnableConfig).signal : undefined
         let parsed
         try {
             parsed = await parseWithTypeConversion(this.schema, arg)
@@ -330,7 +328,7 @@ class ChatflowTool extends StructuredTool {
             { verbose: this.verbose }
         )
         const runManager = await callbackManager_?.handleToolStart(
-            {...this.toJSON(), name: this.name},
+            { ...this.toJSON(), name: this.name },
             typeof parsed === 'string' ? parsed : JSON.stringify(parsed),
             undefined,
             undefined,

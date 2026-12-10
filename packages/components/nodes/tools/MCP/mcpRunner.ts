@@ -13,7 +13,7 @@ type RunnerMessage = {
     id: number
     type: 'list' | 'call'
     serverParams: any
-    transportType: 'stdio' | 'sse'
+    transportType: 'stdio' | 'sse' | 'http'
     name?: string
     args?: Record<string, unknown>
 }
@@ -25,7 +25,7 @@ function cacheKey(serverParams: any, transportType: string): string {
     return JSON.stringify({ transportType, serverParams })
 }
 
-async function getToolkit(serverParams: any, transportType: 'stdio' | 'sse'): Promise<MCPToolkit> {
+async function getToolkit(serverParams: any, transportType: 'stdio' | 'sse' | 'http'): Promise<MCPToolkit> {
     const key = cacheKey(serverParams, transportType)
     const cached = toolkits.get(key)
     if (cached) return cached

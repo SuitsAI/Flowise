@@ -16,7 +16,6 @@ import { resourceFromAttributes } from '@opentelemetry/resources'
 import { SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node'
 import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } from '@opentelemetry/semantic-conventions'
-
 import { BaseCallbackHandler, NewTokenIndices, HandleLLMNewTokenCallbackFields } from '@langchain/core/callbacks/base'
 import * as CallbackManagerModule from '@langchain/core/callbacks/manager'
 import { LangChainTracer, LangChainTracerFields } from '@langchain/core/tracers/tracer_langchain'
@@ -28,6 +27,7 @@ import { LunaryHandler } from '@langchain/community/callbacks/handlers/lunary'
 import { getCredentialData, getCredentialParam, getEnvironmentVariable } from './utils'
 import { DetachedLangfuseCallbackHandler } from './langfuseDetachedHandler'
 import { normalizeLangfuseToolCalls, toLangfuseTool } from './langfuseTools'
+import { applyEnvTracingProviders, tracingEnvEnabled } from './tracingEnv'
 import { EvaluationRunTracer } from '../evaluation/EvaluationRunTracer'
 import { EvaluationRunTracerLlama } from '../evaluation/EvaluationRunTracerLlama'
 import { ICommonObject, IDatabaseEntity, INodeData, IServerSideEventStreamer } from './Interface'
@@ -578,16 +578,17 @@ class ExtendedLunaryHandler extends LunaryHandler {
 
 export const additionalCallbacks = async (nodeData: INodeData, options: ICommonObject) => {
     try {
-        if (!options.analytic) return []
+        if (!options.analytic && !tracingEnvEnabled()) return []
 
-        const analytic = JSON.parse(options.analytic)
+        const initial = options.analytic ? JSON.parse(options.analytic) : {}
+        const { analytic, envCredentials } = applyEnvTracingProviders(initial)
         const callbacks: any = []
 
         for (const provider in analytic) {
             const providerStatus = analytic[provider].status as boolean
             if (providerStatus) {
-                const credentialId = analytic[provider].credentialId as string
-                const credentialData = await getCredentialData(credentialId ?? '', options)
+                const credentialData =
+                    envCredentials[provider] ?? (await getCredentialData((analytic[provider].credentialId as string) ?? '', options))
                 if (provider === 'langSmith') {
                     const langSmithProject = analytic[provider].projectName as string
 
@@ -808,25 +809,67 @@ export class AnalyticHandler {
         }
     }
 
+    /**
+     * Helper method to end an OpenTelemetry span with output, token usage, and model name attributes.
+     * Used by arize, phoenix, and opik providers.
+     */
+    private _endOtelSpan(
+        providerName: string,
+        returnIds: ICommonObject,
+        outputText: string,
+        usageMetadata?: { input_tokens?: number; output_tokens?: number; total_tokens?: number },
+        modelName?: string
+    ): void {
+        const llmSpan: Span | undefined = this.handlers[providerName]?.llmSpan?.[returnIds[providerName]?.llmSpan]
+        if (llmSpan) {
+            llmSpan.setAttribute('output.value', JSON.stringify(outputText))
+            llmSpan.setAttribute('output.mime_type', 'application/json')
+            if (usageMetadata) {
+                if (usageMetadata.input_tokens !== undefined) {
+                    llmSpan.setAttribute('llm.token_count.prompt', usageMetadata.input_tokens)
+                }
+                if (usageMetadata.output_tokens !== undefined) {
+                    llmSpan.setAttribute('llm.token_count.completion', usageMetadata.output_tokens)
+                }
+                if (usageMetadata.total_tokens !== undefined) {
+                    llmSpan.setAttribute('llm.token_count.total', usageMetadata.total_tokens)
+                }
+            }
+            if (modelName) {
+                llmSpan.setAttribute('llm.model_name', modelName)
+            }
+            llmSpan.setStatus({ code: SpanStatusCode.OK })
+            llmSpan.end()
+        }
+    }
+
     async init() {
         if (this.initialized) return
 
         try {
-            if (!this.options.analytic) return
+            const hasAnalyticsConfig = Boolean(this.options.analytic)
+            if (!hasAnalyticsConfig && !tracingEnvEnabled()) return
 
-            const analytic = JSON.parse(this.options.analytic)
+            const initial = hasAnalyticsConfig ? JSON.parse(this.options.analytic) : {}
+            const { analytic, envCredentials } = applyEnvTracingProviders(initial)
             for (const provider in analytic) {
                 const providerStatus = analytic[provider].status as boolean
                 if (providerStatus) {
-                    const credentialId = analytic[provider].credentialId as string
-                    const credentialData = await getCredentialData(credentialId ?? '', this.options)
+                    const credentialData =
+                        envCredentials[provider] ??
+                        (await getCredentialData((analytic[provider].credentialId as string) ?? '', this.options))
                     await this.initializeProvider(provider, analytic[provider], credentialData)
                 }
             }
+
             this.initialized = true
         } catch (e) {
             throw new Error(e)
         }
+    }
+
+    hasActiveProviders(): boolean {
+        return Object.keys(this.handlers).length > 0
     }
 
     // Add getter for handlers (useful for debugging)
@@ -845,7 +888,10 @@ export class AnalyticHandler {
                 apiKey: langSmithApiKey
             })
 
-            this.handlers['langSmith'] = { client, langSmithProject }
+            this.handlers['langSmith'] = {
+                client,
+                langSmithProject
+            }
         } else if (provider === 'langFuse') {
             const release = providerConfig.release as string
             const langFuseSecretKey = getCredentialParam('langFuseSecretKey', credentialData, this.nodeData)
@@ -965,7 +1011,13 @@ export class AnalyticHandler {
                 }
                 const parentRun = new RunTree(parentRunConfig)
                 await parentRun.postRun()
-                this.handlers['langSmith'].chainRun = { [parentRun.id]: parentRun }
+                // Merge rather than replace: AnalyticHandler is a per-chatId singleton, so recursive
+                // executeAgentFlow calls (e.g. iterationAgentflow) re-enter onChainStart on the same
+                // instance. Replacing would drop the outer call's parent entry and orphan its trace.
+                this.handlers['langSmith'].chainRun = {
+                    ...this.handlers['langSmith'].chainRun,
+                    [parentRun.id]: parentRun
+                }
                 returnIds['langSmith'].chainRun = parentRun.id
             } else {
                 const parentRun: RunTree | undefined = this.handlers['langSmith'].chainRun[parentIds['langSmith'].chainRun]
@@ -978,7 +1030,10 @@ export class AnalyticHandler {
                         }
                     })
                     await childChainRun.postRun()
-                    this.handlers['langSmith'].chainRun = { [childChainRun.id]: childChainRun }
+                    this.handlers['langSmith'].chainRun = {
+                        ...this.handlers['langSmith'].chainRun,
+                        [childChainRun.id]: childChainRun
+                    }
                     returnIds['langSmith'].chainRun = childChainRun.id
                 }
             }
@@ -1338,19 +1393,15 @@ export class AnalyticHandler {
         }
     }
 
-    async onLLMStart(
-        name: string,
-        input: string | BaseMessageLike[],
-        parentIds: ICommonObject,
-        options?: { tools?: unknown[] }
-    ) {
+    async onLLMStart(name: string, input: string | BaseMessageLike[], parentIds: ICommonObject, options?: { tools?: unknown[] }) {
         const returnIds: ICommonObject = {
             langSmith: {},
             langFuse: {},
             lunary: {},
             langWatch: {},
             arize: {},
-            phoenix: {}
+            phoenix: {},
+            opik: {}
         }
 
         if (Object.prototype.hasOwnProperty.call(this.handlers, 'langSmith')) {
@@ -1476,10 +1527,42 @@ export class AnalyticHandler {
         return returnIds
     }
 
-    async onLLMEnd(returnIds: ICommonObject, output: string | Record<string, any>) {
-        const outputText = typeof output === 'string' ? output : (output?.content ?? output)
-        const calledTools =
-            typeof output === 'object' && output !== null ? output.calledTools ?? output.tool_calls : undefined
+    async onLLMEnd(
+        returnIds: ICommonObject,
+        output: string | ICommonObject,
+        { model, provider }: { model?: string; provider?: string } = {}
+    ) {
+        // Extract content, usage metadata, and model name from output
+        // Support both string (backward compatible) and structured object formats
+        let outputText: string
+        let usageMetadata: ICommonObject | undefined
+        let modelName = model
+
+        if (typeof output === 'string') {
+            outputText = output
+        } else {
+            // Extract text content
+            outputText = output.content ?? ''
+
+            // Extract usage metadata (supports both LangChain and OpenAI field names)
+            usageMetadata = output.usageMetadata ?? output.usage_metadata
+            if (usageMetadata) {
+                // Normalize field names for consistent access
+                usageMetadata = {
+                    input_tokens: usageMetadata.input_tokens ?? usageMetadata.prompt_tokens,
+                    output_tokens: usageMetadata.output_tokens ?? usageMetadata.completion_tokens,
+                    total_tokens: usageMetadata.total_tokens
+                }
+            }
+
+            // Extract model name from response metadata
+            const responseMetadata = output.responseMetadata ?? output.response_metadata
+            if (!model && responseMetadata) {
+                modelName = responseMetadata.model ?? responseMetadata.model_name ?? responseMetadata.modelId
+            }
+        }
+
+        const calledTools = typeof output === 'object' && output !== null ? output.calledTools ?? output.tool_calls : undefined
         const langfuseOutput =
             Array.isArray(calledTools) && calledTools.length
                 ? {
@@ -1492,19 +1575,60 @@ export class AnalyticHandler {
         if (Object.prototype.hasOwnProperty.call(this.handlers, 'langSmith')) {
             const llmRun: RunTree | undefined = this.handlers['langSmith'].llmRun[returnIds['langSmith'].llmRun]
             if (llmRun) {
-                await llmRun.end({
-                    outputs: {
-                        generations: [outputText]
+                const outputs: ICommonObject = {
+                    generations: [outputText]
+                }
+                // Add usage_metadata and model info to run's extra.metadata for cost tracking
+                // LangSmith requires: usage_metadata (with input_tokens, output_tokens, total_tokens)
+                // and ls_model_name + ls_provider in metadata for automatic cost calculation
+                if (usageMetadata || modelName) {
+                    if (!llmRun.extra) {
+                        llmRun.extra = {}
                     }
+                    if (!llmRun.extra.metadata) {
+                        llmRun.extra.metadata = {}
+                    }
+                    if (usageMetadata) {
+                        llmRun.extra.metadata.usage_metadata = {
+                            input_tokens: usageMetadata.input_tokens,
+                            output_tokens: usageMetadata.output_tokens,
+                            total_tokens: usageMetadata.total_tokens
+                        }
+                    }
+                    if (modelName) {
+                        llmRun.extra.metadata.ls_model_name = modelName
+                    }
+                    if (provider) {
+                        let normalized = provider.toLowerCase()
+                        if (normalized.startsWith('chat')) normalized = normalized.slice(4)
+                        if (normalized.endsWith('chat')) normalized = normalized.slice(0, -4)
+                        if (normalized.includes('bedrock')) normalized = 'amazon_bedrock'
+                        llmRun.extra.metadata.ls_provider = normalized
+                    }
+                }
+                await llmRun.end({
+                    outputs
                 })
                 await llmRun.patchRun()
             }
         }
 
         if (Object.prototype.hasOwnProperty.call(this.handlers, 'langFuse')) {
-            const generation: LangfuseGeneration | undefined = this.handlers['langFuse'].generation[returnIds['langFuse'].generation]
+            const generation: LangfuseGeneration | undefined = this.handlers['langFuse'].generation[returnIds['langFuse']?.generation]
             if (generation) {
-                generation.update({ output: langfuseOutput })
+                generation.update({
+                    output: langfuseOutput,
+                    ...(modelName ? { model: modelName } : {}),
+                    ...(usageMetadata
+                        ? {
+                              usageDetails: {
+                                  input: usageMetadata.input_tokens,
+                                  output: usageMetadata.output_tokens,
+                                  total: usageMetadata.total_tokens
+                              }
+                          }
+                        : {})
+                })
                 generation.end()
             }
         }
@@ -1514,50 +1638,54 @@ export class AnalyticHandler {
             const monitor = this.handlers['lunary'].client
 
             if (monitor && llmEventId) {
-                await monitor.trackEvent('llm', 'end', {
+                const eventData: ICommonObject = {
                     runId: llmEventId,
                     output: outputText
-                })
+                }
+                // Add token usage if available
+                if (usageMetadata) {
+                    eventData.tokensUsage = {
+                        prompt: usageMetadata.input_tokens,
+                        completion: usageMetadata.output_tokens
+                    }
+                }
+                if (modelName) {
+                    eventData.model = modelName
+                }
+                await monitor.trackEvent('llm', 'end', eventData)
             }
         }
 
         if (Object.prototype.hasOwnProperty.call(this.handlers, 'langWatch')) {
             const span: LangWatchSpan | undefined = this.handlers['langWatch'].span[returnIds['langWatch'].span]
             if (span) {
-                span.end({
+                const endPayload: ICommonObject = {
                     output: autoconvertTypedValues(outputText)
-                })
+                }
+                // Add metrics if usage available
+                if (usageMetadata) {
+                    endPayload.metrics = {
+                        promptTokens: usageMetadata.input_tokens,
+                        completionTokens: usageMetadata.output_tokens
+                    }
+                }
+                if (modelName) {
+                    endPayload.model = modelName
+                }
+                span.end(endPayload)
             }
         }
 
         if (Object.prototype.hasOwnProperty.call(this.handlers, 'arize')) {
-            const llmSpan: Span | undefined = this.handlers['arize'].llmSpan[returnIds['arize'].llmSpan]
-            if (llmSpan) {
-                llmSpan.setAttribute('output.value', JSON.stringify(outputText))
-                llmSpan.setAttribute('output.mime_type', 'application/json')
-                llmSpan.setStatus({ code: SpanStatusCode.OK })
-                llmSpan.end()
-            }
+            this._endOtelSpan('arize', returnIds, outputText, usageMetadata, modelName)
         }
 
         if (Object.prototype.hasOwnProperty.call(this.handlers, 'phoenix')) {
-            const llmSpan: Span | undefined = this.handlers['phoenix'].llmSpan[returnIds['phoenix'].llmSpan]
-            if (llmSpan) {
-                llmSpan.setAttribute('output.value', JSON.stringify(outputText))
-                llmSpan.setAttribute('output.mime_type', 'application/json')
-                llmSpan.setStatus({ code: SpanStatusCode.OK })
-                llmSpan.end()
-            }
+            this._endOtelSpan('phoenix', returnIds, outputText, usageMetadata, modelName)
         }
 
         if (Object.prototype.hasOwnProperty.call(this.handlers, 'opik')) {
-            const llmSpan: Span | undefined = this.handlers['opik'].llmSpan[returnIds['opik'].llmSpan]
-            if (llmSpan) {
-                llmSpan.setAttribute('output.value', JSON.stringify(outputText))
-                llmSpan.setAttribute('output.mime_type', 'application/json')
-                llmSpan.setStatus({ code: SpanStatusCode.OK })
-                llmSpan.end()
-            }
+            this._endOtelSpan('opik', returnIds, outputText, usageMetadata, modelName)
         }
     }
 
@@ -1855,7 +1983,7 @@ export class AnalyticHandler {
         }
 
         if (Object.prototype.hasOwnProperty.call(this.handlers, 'lunary')) {
-            const toolEventId: string = this.handlers['lunary'].llmEvent[returnIds['lunary'].toolEvent]
+            const toolEventId: string = this.handlers['lunary'].toolEvent[returnIds['lunary'].toolEvent]
             const monitor = this.handlers['lunary'].client
 
             if (monitor && toolEventId) {

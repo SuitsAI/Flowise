@@ -11,7 +11,7 @@ import {
 import * as fs from 'fs'
 import { StructuredTool, ToolInputParsingException, ToolParams } from '@langchain/core/tools'
 import { Sandbox } from '@e2b/code-interpreter'
-import { z } from 'zod'
+import { z } from 'zod/v3'
 import { getGcsClient } from '../../../src/storageUtils'
 import { CallbackManager, CallbackManagerForToolRun, Callbacks, parseCallbackConfigArg } from '@langchain/core/callbacks/manager'
 import { RunnableConfig } from '@langchain/core/runnables'
@@ -231,7 +231,9 @@ async function mountConversationBucket(sandbox: Sandbox, folderName: string, tim
         await sandbox.commands.run(mountCmd, { timeoutMs, requestTimeoutMs: timeoutMs })
     } catch (error) {
         throw new Error(
-            `Failed to mount gs://${bucketName}/${folderName} at ${CONVERSATION_MOUNT_PATH}. The sandbox template must include gcsfuse. ${commandErrorMessage(error)}`
+            `Failed to mount gs://${bucketName}/${folderName} at ${CONVERSATION_MOUNT_PATH}. The sandbox template must include gcsfuse. ${commandErrorMessage(
+                error
+            )}`
         )
     }
 
@@ -286,7 +288,8 @@ class Code_Interpreter_Tools implements INode {
             {
                 label: 'Save to Memory',
                 name: 'saveToMemory',
-                description: "When enabled, this tool's input and output are stored in chat memory (only for tools with this option enabled)",
+                description:
+                    "When enabled, this tool's input and output are stored in chat memory (only for tools with this option enabled)",
                 type: 'boolean',
                 default: false,
                 optional: true
@@ -295,7 +298,8 @@ class Code_Interpreter_Tools implements INode {
                 label: 'Sandbox ID',
                 name: 'sandboxId',
                 type: 'string',
-                description: 'Connect to an existing sandbox environment using its ID. This allows reusing the same environment for a specific user or chatflow, maintaining session state and installed packages.',
+                description:
+                    'Connect to an existing sandbox environment using its ID. This allows reusing the same environment for a specific user or chatflow, maintaining session state and installed packages.',
                 default: '',
                 optional: true,
                 additionalParams: true
@@ -319,36 +323,36 @@ class Code_Interpreter_Tools implements INode {
             apiKey: e2bApiKey,
             schema: z.object({
                 code: z
-                  .string()
-                  .min(1, "Code must not be empty")
-                  .describe(
-                    [
-                      "Complete, self-contained Python code to execute in the persistent sandbox.",
-                      "Rules:",
-                      "- Always send the FULL script, not diffs or fragments (sandbox is stateful across calls)",
-                      "- Use print() for all outputs you want to see",
-                      "- Save generated files (plots, CSVs, and other outputs) to /conversation/generated",
-                      "- Read and write other conversation files under /conversation",
-                      "- Use plt.show() to render charts",
-                      "- Do NOT wrap code in markdown backticks or add any prose",
-                      "- Never leave this field empty — if there is nothing to run, do not call this tool"
-                    ].join("\n")
-                  ),
-              
+                    .string()
+                    .min(1, 'Code must not be empty')
+                    .describe(
+                        [
+                            'Complete, self-contained Python code to execute in the persistent sandbox.',
+                            'Rules:',
+                            '- Always send the FULL script, not diffs or fragments (sandbox is stateful across calls)',
+                            '- Use print() for all outputs you want to see',
+                            '- Save generated files (plots, CSVs, and other outputs) to /conversation/generated',
+                            '- Read and write other conversation files under /conversation',
+                            '- Use plt.show() to render charts',
+                            '- Do NOT wrap code in markdown backticks or add any prose',
+                            '- Never leave this field empty — if there is nothing to run, do not call this tool'
+                        ].join('\n')
+                    ),
+
                 command: z
-                  .string()
-                  .min(1)
-                  .regex(/^[a-zA-Z0-9 _.=<>!@#$%^&*()\-\[\]\/\\|;:'"`,~+]+$/, "Must be a valid shell command")
-                  .optional()
-                  .describe(
-                    [
-                      "Optional shell command to run BEFORE the Python code (e.g. to install packages).",
-                      "Examples: 'pip install pyarrow', 'apt-get install -y libgdal-dev'",
-                      "Only provide when a package or system dependency is needed that is not pre-installed.",
-                      "Do NOT use for Python logic — that belongs in `code`."
-                    ].join("\n")
-                  ),
-              }),
+                    .string()
+                    .min(1)
+                    .regex(/^[a-zA-Z0-9 _.=<>!@#$%^&*()\-\[\]\/\\|;:'"`,~+]+$/, 'Must be a valid shell command')
+                    .optional()
+                    .describe(
+                        [
+                            'Optional shell command to run BEFORE the Python code (e.g. to install packages).',
+                            "Examples: 'pip install pyarrow', 'apt-get install -y libgdal-dev'",
+                            'Only provide when a package or system dependency is needed that is not pre-installed.',
+                            'Do NOT use for Python logic — that belongs in `code`.'
+                        ].join('\n')
+                    )
+            }),
             chatflowid: options.chatflowid,
             sandboxId: sandboxId,
             orgId: options.orgId,
@@ -462,7 +466,7 @@ export class E2BTool extends StructuredTool {
             { verbose: this.verbose }
         )
         const runManager = await callbackManager_?.handleToolStart(
-            {...this.toJSON(), name: this.name},
+            { ...this.toJSON(), name: this.name },
             typeof parsed === 'string' ? parsed : JSON.stringify(parsed),
             undefined,
             undefined,
