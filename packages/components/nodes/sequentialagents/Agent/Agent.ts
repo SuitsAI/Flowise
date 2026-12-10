@@ -40,6 +40,7 @@ import {
     executeJavaScriptCode,
     createCodeExecutionSandbox
 } from '../../../src/utils'
+import { saveArtifactsToConversationFolder } from '../../../src/storageUtils'
 import {
     customGet,
     processImageMessage,
@@ -1074,6 +1075,8 @@ class ToolNode<T extends BaseMessage[] | MessagesState> extends RunnableCallable
                         console.error('Error parsing artifacts from tool')
                     }
                 }
+
+                await saveArtifactsToConversationFolder(artifacts, this.options, this.nodeData)
 
                 let toolInput
                 if (typeof output === 'string' && output.includes(TOOL_ARGS_PREFIX)) {

@@ -30,7 +30,7 @@ import {
     updateFlowState
 } from '../utils'
 import { convertMultiOptionsToStringArray, getCredentialData, getCredentialParam, processTemplateVariables } from '../../../src/utils'
-import { addSingleFileToStorage } from '../../../src/storageUtils'
+import { addSingleFileToStorage, saveArtifactsToConversationFolder } from '../../../src/storageUtils'
 import fetch from 'node-fetch'
 
 interface ITool {
@@ -1161,6 +1161,8 @@ class Agent_Agentflow implements INode {
             if (finalResponse.includes('sandbox:/')) {
                 finalResponse = await this.processSandboxLinks(finalResponse, options.baseURL, options.chatflowid, chatId)
             }
+
+            await saveArtifactsToConversationFolder([...artifacts, ...fileAnnotations], options, nodeData)
 
             const output = this.prepareOutputObject(
                 response,
