@@ -9,10 +9,15 @@ import {
     SERVER_SIDE_FALLBACK_BETA,
     buildThinkingConfig,
     rejectsSamplingParams,
+    supportsCompaction,
     supportsEffort,
     supportsServerSideFallback
 } from './anthropicModelCompat'
 import { getModels, MODEL_TYPE } from '../../../src/modelLoader'
+import { CompactionSettings } from '../../../src/compaction'
+
+const DEFAULT_COMPACTION_TRIGGER_TOKENS = 150000
+const DEFAULT_COMPACTION_KEEP_RECENT_TURNS = 2
 
 class ChatAnthropic_ChatModels implements INode {
     label: string
@@ -29,7 +34,7 @@ class ChatAnthropic_ChatModels implements INode {
     constructor() {
         this.label = 'Anthropic Claude'
         this.name = 'chatAnthropic'
-        this.version = 10
+        this.version = 10.1
         this.type = 'ChatAnthropic'
         this.icon = 'Anthropic.svg'
         this.category = 'Chat Models'
@@ -159,6 +164,56 @@ class ChatAnthropic_ChatModels implements INode {
                 }
             },
             {
+                label: 'Compaction',
+                name: 'compaction',
+                type: 'boolean',
+                description:
+                    'Keep long conversations going past the context window. After a turn whose context reaches the trigger, Claude summarizes the older turns with <a href="https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand" target="_blank">on-demand compaction</a> and the summary replaces them in memory. Works with the Tool Agent and a memory that supports it (Upstash Redis-Backed Chat Memory). Supported on Claude Opus 4.6+, Sonnet 4.6+, Haiku 5.5, Fable and Mythos models.',
+                default: false,
+                optional: true,
+                additionalParams: true
+            },
+            {
+                label: 'Compaction Trigger Tokens',
+                name: 'compactionTriggerTokens',
+                type: 'number',
+                step: 1000,
+                default: DEFAULT_COMPACTION_TRIGGER_TOKENS,
+                description:
+                    'Compact once a turn sends this many tokens or more (system prompt, tools, history and the reply). Set it below the model context window.',
+                optional: true,
+                additionalParams: true,
+                show: {
+                    compaction: true
+                }
+            },
+            {
+                label: 'Keep Recent Turns',
+                name: 'compactionKeepRecentTurns',
+                type: 'number',
+                step: 1,
+                default: DEFAULT_COMPACTION_KEEP_RECENT_TURNS,
+                description: 'Number of latest user/assistant turns kept word for word after the summary.',
+                optional: true,
+                additionalParams: true,
+                show: {
+                    compaction: true
+                }
+            },
+            {
+                label: 'Compaction Instructions',
+                name: 'compactionInstructions',
+                type: 'string',
+                rows: 4,
+                description:
+                    'Custom summarization prompt (up to 16,384 characters). Replaces the default prompt entirely: say what the summary must keep, and tell the model not to call tools.',
+                optional: true,
+                additionalParams: true,
+                show: {
+                    compaction: true
+                }
+            },
+            {
                 label: 'Allow Image Uploads',
                 name: 'allowImageUploads',
                 type: 'boolean',
@@ -225,6 +280,10 @@ class ChatAnthropic_ChatModels implements INode {
         const fallbackModelInput = (nodeData.inputs?.fallbackModel as string | undefined)?.trim()
         const promptCaching = nodeData.inputs?.promptCaching as boolean
         const cacheConversationHistory = nodeData.inputs?.cacheConversationHistory as boolean
+        const compaction = nodeData.inputs?.compaction as boolean
+        const compactionTriggerTokens = nodeData.inputs?.compactionTriggerTokens as string
+        const compactionKeepRecentTurns = nodeData.inputs?.compactionKeepRecentTurns as string
+        const compactionInstructions = (nodeData.inputs?.compactionInstructions as string | undefined)?.trim()
 
         const credentialData = await getCredentialData(nodeData.credential ?? '', options)
         const anthropicApiKey = getCredentialParam('anthropicApiKey', credentialData, nodeData)
@@ -300,10 +359,25 @@ class ChatAnthropic_ChatModels implements INode {
         const promptCachingEnabled = promptCaching ?? false
         // Default to true so existing flows (saved before this option existed) keep automatic conversation caching
         const cacheConversationHistoryEnabled = cacheConversationHistory ?? true
-        const model = new FlowiseChatAnthropic(nodeData.id, obj, promptCachingEnabled, cacheConversationHistoryEnabled)
+        const compactionSettings: CompactionSettings | undefined =
+            compaction && supportsCompaction(modelName)
+                ? {
+                      triggerTokens: parsePositiveInt(compactionTriggerTokens) ?? DEFAULT_COMPACTION_TRIGGER_TOKENS,
+                      keepRecentTurns: parsePositiveInt(compactionKeepRecentTurns, true) ?? DEFAULT_COMPACTION_KEEP_RECENT_TURNS,
+                      ...(compactionInstructions ? { instructions: compactionInstructions } : {})
+                  }
+                : undefined
+        const model = new FlowiseChatAnthropic(nodeData.id, obj, promptCachingEnabled, cacheConversationHistoryEnabled, compactionSettings)
         model.setMultiModalOption(multiModalOption)
         return model
     }
+}
+
+function parsePositiveInt(value: string | number | undefined, allowZero = false): number | undefined {
+    if (value === undefined || value === null || value === '') return undefined
+    const parsed = parseInt(String(value), 10)
+    if (Number.isNaN(parsed) || parsed < 0 || (!allowZero && parsed === 0)) return undefined
+    return parsed
 }
 
 module.exports = { nodeClass: ChatAnthropic_ChatModels }

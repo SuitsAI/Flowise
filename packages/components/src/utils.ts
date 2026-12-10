@@ -21,6 +21,7 @@ import { NodeVM } from 'vm2'
 import zodToJsonSchema, { type JsonSchema7Type } from 'zod-to-json-schema'
 import { z } from 'zod/v3'
 import { customGet } from '../nodes/sequentialagents/commonUtils'
+import { getCompactionSummary } from './compaction'
 import { checkDenyList, secureAxiosRequest, secureFetch } from './httpSecurity'
 import { ICommonObject, IDatabaseEntity, IFileUpload, IMessage, INodeData, IUsedTool, IVariable, MessageContentImageUrl } from './Interface'
 import { getFileFromStorage } from './storageUtils'
@@ -1010,8 +1011,9 @@ export const convertBaseMessagetoIMessage = (messages: BaseMessage[]): IMessage[
                 type: 'userMessage'
             })
         } else if (m._getType() === 'ai') {
+            const summary = getCompactionSummary(m)
             formatmessages.push({
-                message: m.content as string,
+                message: summary !== undefined ? `Summary of the earlier conversation:\n${summary}` : (m.content as string),
                 type: 'apiMessage'
             })
         } else if (m._getType() === 'system') {

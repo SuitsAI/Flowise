@@ -57,13 +57,36 @@ export function supportsServerSideFallback(modelName: string): boolean {
     return false
 }
 
+/**
+ * On-demand compaction (`compaction: { type: "summarize" }`), and every later request that
+ * carries the returned block, needs this beta header.
+ * @see https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand
+ */
+export const COMPACTION_BETA = 'compact-2026-09-04'
+
+const COMPACTION_MODEL_PREFIXES = [
+    'claude-fable-5',
+    'claude-mythos-5',
+    'claude-opus-5',
+    'claude-opus-4-8',
+    'claude-opus-4-7',
+    'claude-opus-4-6',
+    'claude-sonnet-5',
+    'claude-sonnet-4-6',
+    'claude-haiku-5-5'
+]
+
+/** Models that accept on-demand compaction: Fable 5+, Mythos 5+, Opus 4.6+, Sonnet 4.6+, Haiku 5.5. */
+export function supportsCompaction(modelName: string): boolean {
+    const normalized = modelName.trim().toLowerCase()
+    return COMPACTION_MODEL_PREFIXES.some(
+        (prefix) => normalized === prefix || normalized.startsWith(`${prefix}-`) || normalized.startsWith(`${prefix}@`)
+    )
+}
+
 /** Claude Opus 5 and Opus 5.5 (dateless IDs plus dated/region suffixes). */
 function isClaudeOpus5Line(normalized: string): boolean {
-    return (
-        normalized === 'claude-opus-5' ||
-        normalized.startsWith('claude-opus-5-') ||
-        normalized.startsWith('claude-opus-5@')
-    )
+    return normalized === 'claude-opus-5' || normalized.startsWith('claude-opus-5-') || normalized.startsWith('claude-opus-5@')
 }
 
 export function stripSamplingParams(params: Record<string, unknown>): void {

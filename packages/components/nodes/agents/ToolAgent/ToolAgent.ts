@@ -21,6 +21,15 @@ import { isAbortError } from '../../../src/error'
 import { Moderation, checkInputs, streamResponse } from '../../moderation/Moderation'
 import { formatResponse } from '../../outputparsers/OutputParserHelpers'
 import { addImagesToMessages, llmSupportsVision } from '../../../src/multiModalUtils'
+import {
+    COMPACTION_MODEL_TAG,
+    CompactionTracker,
+    compactMemoryIfNeeded,
+    getCompactionModel,
+    isCompactableMemory,
+    modelAcceptsCompactionBlocks,
+    replaceCompactionBlocksWithText
+} from '../../../src/compaction'
 
 class ToolAgent_Agents implements INode {
     label: string
@@ -173,6 +182,10 @@ class ToolAgent_Agents implements INode {
         const loggerHandler = new ConsoleCallbackHandler(options.logger, options?.orgId)
         const callbacks = await additionalCallbacks(nodeData, options)
 
+        const compactionModel = getCompactionModel(resolveChatModel(nodeData.inputs?.model))
+        const compactionTracker = compactionModel && isCompactableMemory(memory) ? new CompactionTracker() : undefined
+        if (compactionTracker) callbacks.push(compactionTracker)
+
         // Add custom streaming handler if detailed streaming is enabled
         let customStreamingHandler = null
 
@@ -272,9 +285,7 @@ class ToolAgent_Agents implements INode {
             if (isAbortError(e, abortSignal)) {
                 wasAborted = true
                 const partialText =
-                    (typeof options.streamState?.text === 'string' && options.streamState.text) ||
-                    streamHandler?.streamedText ||
-                    ''
+                    (typeof options.streamState?.text === 'string' && options.streamState.text) || streamHandler?.streamedText || ''
                 res = { output: partialText }
             } else {
                 throw e
@@ -285,9 +296,19 @@ class ToolAgent_Agents implements INode {
         output = extractOutputFromArray(res?.output)
         output = removeInvalidImageMarkdown(output)
 
-        let outputForHistory = output;
-        if(res.artifacts && res.artifacts.length > 0) {
-            outputForHistory += '\n\n' + res.artifacts.filter((z: any) => z.data).map((artifact: any) => `${nodeData.inputs?.baseURL}/api/v1/get-upload-file?chatflowId=${options.chatflowid}&chatId=${options.chatId}&fileName=${artifact.data.replace('FILE-STORAGE::', '')}`).join('\n')
+        let outputForHistory = output
+        if (res.artifacts && res.artifacts.length > 0) {
+            outputForHistory +=
+                '\n\n' +
+                res.artifacts
+                    .filter((z: any) => z.data)
+                    .map(
+                        (artifact: any) =>
+                            `${nodeData.inputs?.baseURL}/api/v1/get-upload-file?chatflowId=${options.chatflowid}&chatId=${
+                                options.chatId
+                            }&fileName=${artifact.data.replace('FILE-STORAGE::', '')}`
+                    )
+                    .join('\n')
 
             //${this.baseURL}/api/v1/get-upload-file?chatflowId=${this.chatflowid}&chatId=" + resp.chatId + "&fileName=" + artifact.data.replace('FILE-STORAGE::', '')
         }
@@ -312,14 +333,26 @@ class ToolAgent_Agents implements INode {
                     type: 'userMessage'
                 },
                 {
-                    text: outputForHistory || "[NO DATA]",
+                    text: outputForHistory || '[NO DATA]',
                     type: 'apiMessage',
                     ...(usedToolsToSave.length > 0 && { usedTools: usedToolsToSave })
                 }
             ],
             memorySessionId
         )
-        
+
+        if (compactionModel && compactionTracker && isCompactableMemory(memory) && memorySessionId) {
+            // In the background so the reply isn't held up while the summary is written
+            compactMemoryIfNeeded({
+                model: compactionModel,
+                memory,
+                sessionId: memorySessionId,
+                tools: flatten(nodeData.inputs?.tools),
+                systemMessages: compactionTracker.systemMessages,
+                contextTokens: compactionTracker.contextTokens,
+                logger: options.logger
+            }).catch((error) => options.logger?.error(`[compaction] Session ${memorySessionId}: ${error?.message ?? error}`))
+        }
 
         let finalRes: string | ICommonObject = output
 
@@ -356,8 +389,7 @@ const describeToolForDebug = (entry: unknown) => {
         schema?: { shape?: Record<string, unknown> }
         lc_namespace?: unknown
     }
-    const schemaKeys =
-        tool.schema && typeof tool.schema === 'object' && tool.schema.shape ? Object.keys(tool.schema.shape) : undefined
+    const schemaKeys = tool.schema && typeof tool.schema === 'object' && tool.schema.shape ? Object.keys(tool.schema.shape) : undefined
     return {
         kind: entry.constructor?.name ?? 'object',
         name: typeof tool.name === 'string' ? tool.name : undefined,
@@ -414,7 +446,7 @@ const prepareAgent = async (
     const model = resolveChatModel(nodeData.inputs?.model)
     const maxIterations = nodeData.inputs?.maxIterations as string
     const memory = nodeData.inputs?.memory as FlowiseMemory
-    
+
     let systemMessage = nodeData.inputs?.systemMessage as string
     let tools = nodeData.inputs?.tools
     const toolsBeforeFlatten = tools
@@ -525,13 +557,13 @@ const prepareAgent = async (
             agent_scratchpad: (i: { input: string; steps: ToolsAgentStep[] }) => formatToOpenAIToolMessages(i.steps),
             [memoryKey]: async (_: { input: string; steps: ToolsAgentStep[] }) => {
                 const memorySessionId = flowObj?.sessionId || flowObj?.chatId
-                const messages = (await memory.getChatMessages(memorySessionId, true, prependMessages)) as BaseMessage[]
-                return messages ?? []
+                const messages = ((await memory.getChatMessages(memorySessionId, true, prependMessages)) as BaseMessage[]) ?? []
+                return modelAcceptsCompactionBlocks(model) ? messages : replaceCompactionBlocksWithText(messages)
             },
             ...promptVariables
         },
         prompt,
-        modelWithTools,
+        modelWithTools.withConfig({ tags: [COMPACTION_MODEL_TAG] }),
         new ToolCallingAgentOutputParser()
     ])
 

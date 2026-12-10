@@ -1,8 +1,8 @@
 import { Redis } from '@upstash/redis'
 import { BufferMemory, BufferMemoryInput } from '@langchain/classic/memory'
 import { UpstashRedisChatMessageHistory } from '@langchain/community/stores/message/upstash_redis'
-import { mapStoredMessageToChatMessage, AIMessage, HumanMessage, StoredMessage, BaseMessage } from '@langchain/core/messages'
-import { FlowiseMemory, IMessage, INode, INodeData, INodeParams, MemoryMethods, MessageType } from '../../../src/Interface'
+import { mapStoredMessageToChatMessage, HumanMessage, StoredMessage, BaseMessage } from '@langchain/core/messages'
+import { FlowiseMemory, IMessage, INode, INodeData, INodeParams, MemoryMethods } from '../../../src/Interface'
 import {
     convertBaseMessagetoIMessage,
     getBaseClasses,
@@ -12,6 +12,7 @@ import {
     buildToolCallMessagesForMemory
 } from '../../../src/utils'
 import { ICommonObject } from '../../../src/Interface'
+import { CompactableMemory } from '../../../src/compaction'
 
 class UpstashRedisBackedChatMemory_Memory implements INode {
     label: string
@@ -114,6 +115,24 @@ const initalizeUpstashRedis = async (nodeData: INodeData, options: ICommonObject
     return memory
 }
 
+/**
+ * KEYS[1] = session list, ARGV = count, expected length, serialized message.
+ * Atomic so messages pushed while the summary was written stay after it.
+ */
+const REPLACE_OLDEST_SCRIPT = `
+local len = redis.call('LLEN', KEYS[1])
+local count = tonumber(ARGV[1])
+if len < tonumber(ARGV[2]) or len < count then return 0 end
+local keep = len - count
+if keep == 0 then
+    redis.call('DEL', KEYS[1])
+else
+    redis.call('LTRIM', KEYS[1], 0, keep - 1)
+end
+redis.call('RPUSH', KEYS[1], ARGV[3])
+return 1
+`
+
 interface BufferMemoryExtendedInput {
     redisClient: Redis
     sessionId: string
@@ -121,7 +140,7 @@ interface BufferMemoryExtendedInput {
     sessionTTL?: number
 }
 
-class BufferMemoryExtended extends FlowiseMemory implements MemoryMethods {
+class BufferMemoryExtended extends FlowiseMemory implements MemoryMethods, CompactableMemory {
     sessionId = ''
     orgId = ''
     redisClient: Redis
@@ -177,6 +196,20 @@ class BufferMemoryExtended extends FlowiseMemory implements MemoryMethods {
             }
             if (this.sessionTTL) await this.redisClient.expire(id, this.sessionTTL)
         }
+    }
+
+    async replaceOldestMessages(count: number, message: BaseMessage, expectedLength: number, overrideSessionId = ''): Promise<boolean> {
+        if (!this.redisClient || count <= 0) return false
+
+        const id = overrideSessionId ? overrideSessionId : this.sessionId
+        // The list is newest-first (lpush), so the oldest messages sit at the tail
+        const replaced = await this.redisClient.eval<[number, number, string], number>(
+            REPLACE_OLDEST_SCRIPT,
+            [id],
+            [count, expectedLength, JSON.stringify(message.toDict())]
+        )
+        if (replaced === 1 && this.sessionTTL) await this.redisClient.expire(id, this.sessionTTL)
+        return replaced === 1
     }
 
     async clearChatMessages(overrideSessionId = ''): Promise<void> {

@@ -5,6 +5,7 @@ import {
     requiresAlwaysOnThinking,
     requiresBetweenToolsThinking,
     stripSamplingParams,
+    supportsCompaction,
     supportsEffort,
     supportsServerSideFallback
 } from './anthropicModelCompat'
@@ -23,15 +24,12 @@ describe('anthropicModelCompat', () => {
             expect(rejectsSamplingParams(model)).toBe(true)
         })
 
-        it.each([
-            'claude-sonnet-4-6',
-            'claude-sonnet-4-5',
-            'claude-opus-4-6',
-            'claude-3-haiku',
-            'claude-3-5-sonnet-latest'
-        ])('returns false for %s', (model) => {
-            expect(rejectsSamplingParams(model)).toBe(false)
-        })
+        it.each(['claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-opus-4-6', 'claude-3-haiku', 'claude-3-5-sonnet-latest'])(
+            'returns false for %s',
+            (model) => {
+                expect(rejectsSamplingParams(model)).toBe(false)
+            }
+        )
     })
 
     describe('supportsServerSideFallback', () => {
@@ -46,12 +44,28 @@ describe('anthropicModelCompat', () => {
             expect(supportsServerSideFallback(model)).toBe(true)
         })
 
-        it.each(['claude-sonnet-5', 'claude-opus-4-8', 'claude-sonnet-4-6', 'claude-3-haiku'])(
-            'returns false for %s',
-            (model) => {
-                expect(supportsServerSideFallback(model)).toBe(false)
-            }
-        )
+        it.each(['claude-sonnet-5', 'claude-opus-4-8', 'claude-sonnet-4-6', 'claude-3-haiku'])('returns false for %s', (model) => {
+            expect(supportsServerSideFallback(model)).toBe(false)
+        })
+    })
+
+    describe('supportsCompaction', () => {
+        it.each([
+            'claude-fable-5-2',
+            'claude-mythos-5',
+            'claude-opus-5-5',
+            'claude-opus-4-6',
+            'claude-opus-4-8-20260101',
+            'claude-sonnet-5-5',
+            'claude-sonnet-4-6',
+            'claude-haiku-5-5'
+        ])('returns true for %s', (model) => {
+            expect(supportsCompaction(model)).toBe(true)
+        })
+
+        it.each(['claude-opus-4-5', 'claude-sonnet-4-5', 'claude-haiku-4-5', 'claude-3-haiku'])('returns false for %s', (model) => {
+            expect(supportsCompaction(model)).toBe(false)
+        })
     })
 
     describe('buildThinkingConfig', () => {
@@ -147,11 +161,8 @@ describe('anthropicModelCompat', () => {
             expect(supportsEffort(model)).toBe(true)
         })
 
-        it.each(['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-3-haiku', 'claude-3-5-sonnet-latest'])(
-            'returns false for %s',
-            (model) => {
-                expect(supportsEffort(model)).toBe(false)
-            }
-        )
+        it.each(['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-3-haiku', 'claude-3-5-sonnet-latest'])('returns false for %s', (model) => {
+            expect(supportsEffort(model)).toBe(false)
+        })
     })
 })
