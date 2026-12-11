@@ -18,6 +18,7 @@ import { DataSource } from 'typeorm'
 import { MessagesState, RunnableCallable, customGet } from '../commonUtils'
 import { getVars, prepareSandboxVars, executeJavaScriptCode, createCodeExecutionSandbox } from '../../../src/utils'
 import { getErrorMessage } from '../../../src/error'
+import { saveArtifactsToConversationFolder } from '../../../src/storageUtils'
 import { ChatPromptTemplate } from '@langchain/core/prompts'
 
 const defaultApprovalPrompt = `You are about to execute tool: {tools}. Ask if user want to proceed`
@@ -471,6 +472,8 @@ class ToolNode<T extends IStateWithMessages | BaseMessage[] | MessagesState> ext
                         console.error('Error parsing artifacts from tool')
                     }
                 }
+
+                await saveArtifactsToConversationFolder(artifacts, this.options, this.nodeData)
 
                 let toolInput
                 if (typeof output === 'string' && output.includes(TOOL_ARGS_PREFIX)) {

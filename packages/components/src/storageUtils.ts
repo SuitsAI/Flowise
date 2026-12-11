@@ -12,7 +12,8 @@ import fs from 'fs'
 import { Readable } from 'node:stream'
 import path from 'path'
 import sanitize from 'sanitize-filename'
-import { getUserHome } from './utils'
+import { ICommonObject, INodeData } from './Interface'
+import { getUserHome, getVars, prepareSandboxVars } from './utils'
 import { isPathTraversal, isValidUUID } from './validator'
 
 const dirSize = async (directoryPath: string) => {
@@ -1046,6 +1047,97 @@ const safeGeneratedRelativePath = (fileName: string): string | undefined => {
     const parts = value.split('/')
     if (parts.some((part) => !part || part === '.' || part === '..')) return undefined
     return parts.join('/')
+}
+
+const normalizeConversationFolder = (value: unknown): string | undefined => {
+    if (typeof value === 'number' && Number.isFinite(value)) value = String(value)
+    if (typeof value !== 'string') return undefined
+    const trimmed = value.trim()
+    if (!trimmed || !CONVERSATION_ID_PATTERN.test(trimmed) || trimmed.includes('..')) return undefined
+    return trimmed
+}
+
+const flattenArtifactItems = (value: unknown): any[] => {
+    if (value == null) return []
+    if (Array.isArray(value)) return value.flatMap((item) => flattenArtifactItems(item))
+    if (typeof value === 'object') return [value]
+    return []
+}
+
+const storedArtifactFileName = (item: any): string | undefined => {
+    const raw = typeof item?.data === 'string' ? item.data : typeof item?.filePath === 'string' ? item.filePath : undefined
+    if (!raw?.startsWith('FILE-STORAGE::')) return undefined
+    const fileName = raw.slice('FILE-STORAGE::'.length)
+    if (!fileName || fileName.includes('..') || fileName.includes('/') || fileName.includes('\\')) return undefined
+    return fileName
+}
+
+const resolveConversationFolderFromOptions = async (options: ICommonObject, nodeData?: INodeData): Promise<string | undefined> => {
+    const overrideVars = options?.vars
+    if (overrideVars && typeof overrideVars === 'object' && !Array.isArray(overrideVars)) {
+        if (Object.prototype.hasOwnProperty.call(overrideVars, 'conversationId')) {
+            return normalizeConversationFolder(overrideVars.conversationId)
+        }
+    }
+    if (typeof options?.conversationId === 'string') {
+        return normalizeConversationFolder(options.conversationId)
+    }
+    if (!nodeData || !options?.appDataSource || !options?.databaseEntities) return undefined
+    const variables = await getVars(options.appDataSource, options.databaseEntities, nodeData, options)
+    const vars = prepareSandboxVars(variables) as ICommonObject
+    return normalizeConversationFolder(vars?.conversationId)
+}
+
+/**
+ * Copy tool artifacts already stored for the chat into `{conversationId}/artifacts/`.
+ * Code interpreter links are URLs, so they are left in `{conversationId}/generated/`.
+ */
+export const saveArtifactsToConversationFolder = async (
+    artifacts: unknown,
+    options: ICommonObject,
+    nodeData?: INodeData
+): Promise<void> => {
+    const fileNames: string[] = []
+    const seen = new Set<string>()
+    for (const item of flattenArtifactItems(artifacts)) {
+        const fileName = storedArtifactFileName(item)
+        if (!fileName || seen.has(fileName)) continue
+        seen.add(fileName)
+        fileNames.push(fileName)
+    }
+    if (!fileNames.length || getStorageType() !== 'gcs') return
+
+    try {
+        const conversationId = await resolveConversationFolderFromOptions(options, nodeData)
+        if (!conversationId) return
+
+        const chatflowId = typeof options?.chatflowid === 'string' ? options.chatflowid : undefined
+        const chatId = typeof options?.chatId === 'string' ? options.chatId : undefined
+        const orgId = typeof options?.orgId === 'string' ? options.orgId : undefined
+        if (!chatflowId || !chatId) return
+
+        const { bucket } = getGcsClient()
+        for (const fileName of fileNames) {
+            try {
+                const sanitized = _sanitizeFilename(fileName)
+                const dest = bucket.file(`${conversationId}/artifacts/${sanitized}`)
+                const candidates = orgId
+                    ? [`${orgId}/${chatflowId}/${chatId}/${sanitized}`, `${chatflowId}/${chatId}/${sanitized}`]
+                    : [`${chatflowId}/${chatId}/${sanitized}`]
+                for (const srcPath of candidates) {
+                    const src = bucket.file(srcPath)
+                    const [exists] = await src.exists()
+                    if (!exists) continue
+                    await src.copy(dest)
+                    break
+                }
+            } catch (error) {
+                console.error(`Failed to copy artifact ${fileName} to conversation folder:`, error)
+            }
+        }
+    } catch (error) {
+        console.error('Failed to save artifacts to conversation folder:', error)
+    }
 }
 
 /**

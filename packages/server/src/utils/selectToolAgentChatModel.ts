@@ -110,18 +110,40 @@ const connectedSourceIds = (edges: FlowEdge[]): string[] => {
     return ids
 }
 
-const withoutDisabledTools = (value: unknown, disabledIds: Set<string>): string[] => {
-    const references = Array.isArray(value) ? value : value ? [value] : []
-    return references.filter((item) => {
+const toolReferenceId = (value: string): string | undefined => {
+    const match = value.match(/^\{\{(.+)\.data\.instance\}\}$/)
+    return match?.[1]
+}
+
+/**
+ * The canvas can keep a tool edge after the matching `{{nodeId.data.instance}}`
+ * entry is missing from inputs.tools. Bind every remaining edge, and drop
+ * references whose edge was removed.
+ */
+const toolRefsForEdges = (existing: unknown, connectedToolIds: string[]): string[] => {
+    const connected = new Set(connectedToolIds)
+    const current = Array.isArray(existing) ? existing : existing ? [existing] : []
+    const next = current.filter((item) => {
         if (typeof item !== 'string') return true
-        const match = item.match(/^\{\{(.+)\.data\.instance\}\}$/)
-        return !match || !disabledIds.has(match[1])
+        const toolId = toolReferenceId(item)
+        return !toolId || connected.has(toolId)
     }) as string[]
+    for (const toolId of connectedToolIds) {
+        const reference = instanceReference(toolId)
+        if (!next.includes(reference)) next.push(reference)
+    }
+    return next
+}
+
+const sameToolRefs = (existing: unknown, next: string[]): boolean => {
+    const current = Array.isArray(existing) ? existing : existing ? [existing] : []
+    return current.length === next.length && current.every((item, index) => item === next[index])
 }
 
 /**
  * Prepare each Tool Agent before the flow graph is built.
  * One chat model is kept, and tools listed in Disabled Tools are removed.
+ * Every remaining tool edge is written back into inputs.tools.
  * Unused model and tool nodes, and nodes that only feed them, are not initialized.
  */
 export const selectToolAgentChatModel = <TNode extends FlowNode, TEdge extends FlowEdge>({
@@ -142,6 +164,7 @@ export const selectToolAgentChatModel = <TNode extends FlowNode, TEdge extends F
 
     const selectedByAgent = new Map<string, string>()
     const disabledByAgent = new Map<string, string[]>()
+    const toolsByAgent = new Map<string, string[]>()
     const dropEdges = new Set<TEdge>()
 
     for (const agent of agents) {
@@ -184,17 +207,11 @@ export const selectToolAgentChatModel = <TNode extends FlowNode, TEdge extends F
         const connectedToolIds = connectedSourceIds(toolEdges)
         const requestedTools = readDisabledTools(agent, overrideConfig, apiOverrideStatus, nodeOverrides)
         const savedTools = requestedTools === undefined ? parseToolIds(agent.data.inputs?.disabledTools) : requestedTools
-        // Temporary: trace which connected tools never reach the agent.
-        console.log(
-            '[tool-agent-debug] selection',
-            JSON.stringify({
-                agentId: agent.id,
-                connectedToolIds,
-                disabledToolIds: savedTools,
-                disabledFromOverride: requestedTools !== undefined,
-                inputToolRefs: agent.data.inputs?.tools ?? null
-            })
-        )
+        const activeToolIds = connectedToolIds.filter((toolId) => !savedTools.includes(toolId))
+        const nextToolRefs = toolRefsForEdges(agent.data.inputs?.tools, activeToolIds)
+        if (!sameToolRefs(agent.data.inputs?.tools, nextToolRefs)) {
+            toolsByAgent.set(agent.id, nextToolRefs)
+        }
         if (!savedTools.length) continue
 
         const unknown = savedTools.filter((toolId) => !connectedToolIds.includes(toolId))
@@ -211,12 +228,12 @@ export const selectToolAgentChatModel = <TNode extends FlowNode, TEdge extends F
         }
     }
 
-    if (!selectedByAgent.size && !disabledByAgent.size) return { nodes, edges }
+    if (!selectedByAgent.size && !disabledByAgent.size && !toolsByAgent.size) return { nodes, edges }
 
     const nextNodes = nodes.map((node) => {
         const selected = selectedByAgent.get(node.id)
-        const disabledTools = disabledByAgent.get(node.id)
-        if (!selected && !disabledTools) return node
+        const nextTools = toolsByAgent.get(node.id)
+        if (!selected && !nextTools) return node
 
         const nextInputs = { ...node.data.inputs }
         let changed = false
@@ -227,16 +244,8 @@ export const selectToolAgentChatModel = <TNode extends FlowNode, TEdge extends F
                 changed = true
             }
         }
-        if (disabledTools) {
-            nextInputs.tools = withoutDisabledTools(node.data.inputs?.tools, new Set(disabledTools))
-            console.log(
-                '[tool-agent-debug] selection after disable',
-                JSON.stringify({
-                    agentId: node.id,
-                    removedToolIds: disabledTools,
-                    inputToolRefs: nextInputs.tools
-                })
-            )
+        if (nextTools) {
+            nextInputs.tools = nextTools
             changed = true
         }
         if (!changed) return node
