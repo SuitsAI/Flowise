@@ -185,6 +185,7 @@ class ToolAgent_Agents implements INode {
         const compactionModel = getCompactionModel(resolveChatModel(nodeData.inputs?.model))
         const compactionTracker = compactionModel && isCompactableMemory(memory) ? new CompactionTracker() : undefined
         if (compactionTracker) callbacks.push(compactionTracker)
+        else if (compactionModel) options.logger?.warn('[compaction] Enabled on the model, but the connected memory does not support it')
 
         // Add custom streaming handler if detailed streaming is enabled
         let customStreamingHandler = null

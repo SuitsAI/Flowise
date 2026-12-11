@@ -147,7 +147,9 @@ interface CompactMemoryParams {
 export async function compactMemoryIfNeeded(params: CompactMemoryParams): Promise<boolean> {
     const { model, memory, sessionId, tools, systemMessages, contextTokens, logger } = params
     const settings = model.compaction
-    if (!settings || !sessionId || contextTokens < settings.triggerTokens) return false
+    if (!settings || !sessionId) return false
+    logger?.info(`[compaction] Session ${sessionId}: ${contextTokens} context tokens, trigger ${settings.triggerTokens}`)
+    if (contextTokens < settings.triggerTokens) return false
     if (sessionsBeingCompacted.has(sessionId)) return false
 
     sessionsBeingCompacted.add(sessionId)
