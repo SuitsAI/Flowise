@@ -105,7 +105,9 @@ describe('compactMemoryIfNeeded', () => {
         const model: CompactionCapableModel = {
             compaction: settings,
             acceptsCompactionBlocks: () => true,
-            compact: jest.fn().mockResolvedValue(compactResult ?? undefined)
+            compact: jest
+                .fn()
+                .mockResolvedValue(compactResult ? { block: compactResult, stopReason: 'compaction' } : { stopReason: 'max_tokens' })
         }
         const memory: CompactableMemory = {
             getChatMessages: jest.fn().mockResolvedValue(history),

@@ -49,9 +49,9 @@ describe('FlowiseChatAnthropic compaction', () => {
         const model = createModel()
         const tool = { name: 'search', description: 'Search', input_schema: { type: 'object', properties: {} } }
 
-        const block = await model.compact([new SystemMessage('Be brief.'), new HumanMessage('q1'), new AIMessage('a1')], [tool])
+        const result = await model.compact([new SystemMessage('Be brief.'), new HumanMessage('q1'), new AIMessage('a1')], [tool])
 
-        expect(block).toEqual(returnedBlock)
+        expect(result).toEqual({ block: returnedBlock, stopReason: 'compaction' })
         const request = completion.mock.calls[0][0]
         expect(request.compaction).toEqual({ type: 'summarize', instructions: 'Keep entity names.' })
         expect(request.stream).toBe(false)
@@ -88,7 +88,32 @@ describe('FlowiseChatAnthropic compaction', () => {
 
     it('returns undefined when the API produced no summary', async () => {
         completion.mockResolvedValue({ ...anthropicResponse([]), stop_reason: 'max_tokens' } as never)
-        expect(await createModel().compact([new HumanMessage('q1'), new AIMessage('a1')])).toBeUndefined()
+        expect(await createModel().compact([new HumanMessage('q1'), new AIMessage('a1')])).toEqual({
+            stopReason: 'max_tokens',
+            contentTypes: []
+        })
+    })
+
+    it('retries once with no-tools instructions when the model calls a tool instead', async () => {
+        completion
+            .mockResolvedValueOnce({
+                ...anthropicResponse([{ type: 'tool_use', id: 'toolu_1', name: 'search', input: {} }]),
+                stop_reason: 'tool_use'
+            } as never)
+            .mockResolvedValueOnce(anthropicResponse([returnedBlock]) as never)
+        const model = new ChatAnthropic(
+            'chatAnthropic_0',
+            { modelName: 'claude-opus-5-5', anthropicApiKey: 'test', streaming: false },
+            false,
+            true,
+            { triggerTokens: 100000, keepRecentTurns: 2 }
+        )
+
+        const result = await model.compact([new HumanMessage('q1'), new AIMessage('a1')])
+
+        expect(result.block).toEqual(returnedBlock)
+        expect(completion.mock.calls[0][0].compaction).toEqual({ type: 'summarize' })
+        expect(completion.mock.calls[1][0].compaction.instructions).toContain('Do not call tools')
     })
 
     it('re-sends a stored block with its signature and the beta header', async () => {

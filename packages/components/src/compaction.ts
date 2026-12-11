@@ -13,11 +13,19 @@ export interface CompactionSettings {
     instructions?: string
 }
 
+/** `block` is missing when the API produced no summary; `stopReason` says why. */
+export interface CompactionResult {
+    block?: CompactionBlock
+    stopReason?: string
+    /** Block types the response held instead, for diagnosing a missing summary. */
+    contentTypes?: string[]
+}
+
 /** Chat model that can summarize a conversation into a compaction block (FlowiseChatAnthropic). */
 export interface CompactionCapableModel {
     compaction?: CompactionSettings
     acceptsCompactionBlocks(): boolean
-    compact(messages: BaseMessage[], tools?: unknown[], signal?: AbortSignal): Promise<CompactionBlock | undefined>
+    compact(messages: BaseMessage[], tools?: unknown[], signal?: AbortSignal): Promise<CompactionResult>
 }
 
 /** Memory that can swap its oldest messages for a compaction summary. */
@@ -165,9 +173,13 @@ export async function compactMemoryIfNeeded(params: CompactMemoryParams): Promis
         logger?.info(`[compaction] Session ${sessionId}: summarizing ${cut} of ${history.length} stored messages`)
 
         const older = history.slice(0, cut)
-        const block = await model.compact([...systemMessages, ...older], tools)
+        const { block, stopReason, contentTypes } = await model.compact([...systemMessages, ...older], tools)
         if (!block) {
-            logger?.info(`[compaction] No summary returned for session ${sessionId}; will retry after the next turn`)
+            logger?.info(
+                `[compaction] No summary returned for session ${sessionId} (stop_reason: ${stopReason ?? 'unknown'}, content: [${(
+                    contentTypes ?? []
+                ).join(', ')}]); will retry after the next turn`
+            )
             return false
         }
 

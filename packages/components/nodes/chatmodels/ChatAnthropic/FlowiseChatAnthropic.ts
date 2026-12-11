@@ -4,7 +4,7 @@ import { CallbackManagerForLLMRun } from '@langchain/core/callbacks/manager'
 import { type BaseMessage, type ContentBlock } from '@langchain/core/messages'
 import { type ChatResult, type ChatGenerationChunk } from '@langchain/core/outputs'
 import { IVisionChatModal, IMultiModalOption } from '../../../src'
-import { type CompactionBlock, type CompactionSettings, isCompactionBlock } from '../../../src/compaction'
+import { type CompactionBlock, type CompactionResult, type CompactionSettings, isCompactionBlock } from '../../../src/compaction'
 import {
     COMPACTION_BETA,
     rejectsSamplingParams,
@@ -29,6 +29,10 @@ const COMPACTION_MAX_MAX_TOKENS = 16384
 const MAX_REMEMBERED_COMPACTION_BLOCKS = 20
 
 type CompactionRequestOptions = { compaction?: { type: 'summarize'; instructions?: string } }
+
+const NO_TOOLS_COMPACTION_INSTRUCTIONS = `Summarize the conversation so far so it can continue from this summary alone.
+Keep the user's goals, decisions, preferences, names, IDs, file names, links and numbers, the results of tool calls that later turns rely on, and any open request or unfinished task.
+Do not call tools. Respond with the summary text only.`
 
 export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChatModal {
     configuredModel: string
@@ -71,25 +75,44 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
     }
 
     /**
-     * Sends an on-demand compaction request for `messages` and returns the compaction block,
-     * or undefined when the API produced no summary (max_tokens, refusal, tool_use...).
+     * Sends an on-demand compaction request for `messages`. `block` is missing when the API produced
+     * no summary; `stopReason` says why (max_tokens, tool_use, refusal...).
      * Pass the same system message and tools as the conversation's normal requests.
      * @see https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand
      */
-    async compact(messages: BaseMessage[], tools?: unknown[], signal?: AbortSignal): Promise<CompactionBlock | undefined> {
+    async compact(messages: BaseMessage[], tools?: unknown[], signal?: AbortSignal): Promise<CompactionResult> {
+        const result = await this._requestCompaction(messages, tools, this.compaction?.instructions, signal)
+        // The model called a tool instead of summarizing: retry once with a prompt that forbids it
+        if (!result.block && result.stopReason === 'tool_use' && !this.compaction?.instructions) {
+            return this._requestCompaction(messages, tools, NO_TOOLS_COMPACTION_INSTRUCTIONS, signal)
+        }
+        return result
+    }
+
+    private async _requestCompaction(
+        messages: BaseMessage[],
+        tools: unknown[] | undefined,
+        instructions: string | undefined,
+        signal?: AbortSignal
+    ): Promise<CompactionResult> {
         const callOptions: CompactionRequestOptions & { tools?: unknown[]; signal?: AbortSignal } = {
-            compaction: { type: 'summarize', ...(this.compaction?.instructions ? { instructions: this.compaction.instructions } : {}) },
+            compaction: { type: 'summarize', ...(instructions ? { instructions } : {}) },
             ...(tools?.length ? { tools } : {}),
             signal
         }
         // Straight to _generate: invoke() switches to streaming when a streaming callback is attached
         const result = await this._generate(messages, callOptions as this['ParsedCallOptions'])
-        const content = result.generations?.[0]?.message?.content
-        if (!Array.isArray(content)) return undefined
+        const message = result.generations?.[0]?.message
+        const metadata = { ...message?.additional_kwargs, ...message?.response_metadata } as { stop_reason?: string }
+        const stopReason = metadata.stop_reason ?? undefined
+        const content = message?.content
+        if (!Array.isArray(content)) return { stopReason, contentTypes: [typeof content] }
         const block = content.find(isCompactionBlock)
-        if (!block || typeof block.content !== 'string' || !block.content.trim()) return undefined
+        if (!block || typeof block.content !== 'string' || !block.content.trim()) {
+            return { stopReason, contentTypes: content.map((part) => String((part as { type?: unknown })?.type)) }
+        }
         const { index: _index, ...rest } = block as CompactionBlock & { index?: number }
-        return rest
+        return { block: rest, stopReason }
     }
 
     /**
