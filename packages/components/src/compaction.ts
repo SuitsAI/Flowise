@@ -156,7 +156,13 @@ export async function compactMemoryIfNeeded(params: CompactMemoryParams): Promis
     try {
         const history = (await memory.getChatMessages(sessionId, true)) as BaseMessage[]
         const cut = findCompactionCut(history, settings.keepRecentTurns)
-        if (cut === undefined) return false
+        if (cut === undefined) {
+            logger?.info(
+                `[compaction] Session ${sessionId}: nothing to summarize yet (${history.length} stored messages, keeping ${settings.keepRecentTurns} turns)`
+            )
+            return false
+        }
+        logger?.info(`[compaction] Session ${sessionId}: summarizing ${cut} of ${history.length} stored messages`)
 
         const older = history.slice(0, cut)
         const block = await model.compact([...systemMessages, ...older], tools)
