@@ -62,6 +62,30 @@ describe('FlowiseChatAnthropic compaction', () => {
         expect(request.tools?.[0]?.name).toBe('search')
     })
 
+    it('caps max_tokens so the non-streaming request is accepted by the SDK', async () => {
+        completion.mockResolvedValue(anthropicResponse([returnedBlock]) as never)
+        const model = new ChatAnthropic(
+            'chatAnthropic_0',
+            {
+                modelName: 'claude-sonnet-4-6',
+                anthropicApiKey: 'test',
+                streaming: true,
+                maxTokens: 64000,
+                thinking: { type: 'enabled', budget_tokens: 32000 }
+            },
+            false,
+            true,
+            { triggerTokens: 100000, keepRecentTurns: 2 }
+        )
+
+        await model.compact([new HumanMessage('q1'), new AIMessage('a1')])
+
+        const request = completion.mock.calls[0][0]
+        expect(request.max_tokens).toBe(16384)
+        expect(request.thinking.budget_tokens).toBe(12288)
+        expect(request.stream).toBe(false)
+    })
+
     it('returns undefined when the API produced no summary', async () => {
         completion.mockResolvedValue({ ...anthropicResponse([]), stop_reason: 'max_tokens' } as never)
         expect(await createModel().compact([new HumanMessage('q1'), new AIMessage('a1')])).toBeUndefined()

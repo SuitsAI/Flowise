@@ -20,8 +20,12 @@ const CACHE_CONTROL = { type: 'ephemeral' as const, ttl: '5m' as const }
 const CACHE_BOUNDARY_MARKER = '\n---\n'
 /** Anthropic requires non-empty content for all messages (except optional final assistant). Use a single space to avoid 400. */
 const EMPTY_CONTENT_PLACEHOLDER = ' '
-/** The summarization call's max_tokens covers any thinking plus the summary, so keep a floor. */
+/**
+ * The summarization call's max_tokens covers any thinking plus the summary. The cap keeps the
+ * non-streaming request under the SDK's 10-minute estimate, which rejects large max_tokens.
+ */
 const COMPACTION_MIN_MAX_TOKENS = 8192
+const COMPACTION_MAX_MAX_TOKENS = 16384
 const MAX_REMEMBERED_COMPACTION_BLOCKS = 20
 
 type CompactionRequestOptions = { compaction?: { type: 'summarize'; instructions?: string } }
@@ -179,8 +183,13 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
             if (Object.keys(rest).length) params['output_config'] = rest
             else delete params['output_config']
         }
-        if (typeof params['max_tokens'] !== 'number' || (params['max_tokens'] as number) < COMPACTION_MIN_MAX_TOKENS) {
-            params['max_tokens'] = COMPACTION_MIN_MAX_TOKENS
+        const maxTokens = typeof params['max_tokens'] === 'number' ? (params['max_tokens'] as number) : COMPACTION_MIN_MAX_TOKENS
+        params['max_tokens'] = Math.min(Math.max(maxTokens, COMPACTION_MIN_MAX_TOKENS), COMPACTION_MAX_MAX_TOKENS)
+        const thinking = params['thinking'] as { type?: string; budget_tokens?: number } | undefined
+        if (thinking?.type === 'enabled' && typeof thinking.budget_tokens === 'number') {
+            // budget_tokens must stay below max_tokens, with room left for the summary
+            const budget = Math.max(1024, Math.min(thinking.budget_tokens, (params['max_tokens'] as number) - 4096))
+            params['thinking'] = { ...thinking, budget_tokens: budget }
         }
         params['betas'] = this._withCompactionBeta(params['betas'])
     }
