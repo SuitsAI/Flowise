@@ -25,6 +25,7 @@ import {
 import { formatLogToString } from 'langchain/agents/format_scratchpad/log'
 import { IUsedTool } from './Interface'
 import { getErrorMessage, isAbortError } from './error'
+import { toolResultText } from './toolImageContent'
 
 export const SOURCE_DOCUMENTS_PREFIX = '\n\n----FLOWISE_SOURCE_DOCUMENTS----\n\n'
 export const ARTIFACTS_PREFIX = '\n\n----FLOWISE_ARTIFACTS----\n\n'
@@ -507,6 +508,9 @@ export class AgentExecutor extends BaseChain<ChainValues, AgentExecutorOutput> {
                                     console.error('Error parsing tool input from tool')
                                 }
                             }
+                            if (typeof toolOutput === 'string') {
+                                toolOutput = toolResultText(toolOutput)
+                            }
                             usedTools.push({
                                 tool: tool.name,
                                 toolInput: toolInput ?? (action.toolInput as any),
@@ -846,7 +850,13 @@ export const createReactAgent = async ({ llm, tools, prompt }: CreateReactAgentP
     const agent = RunnableSequence.from([
         RunnablePassthrough.assign({
             //@ts-ignore
-            agent_scratchpad: (input: { steps: AgentStep[] }) => formatLogToString(input.steps)
+            agent_scratchpad: (input: { steps: AgentStep[] }) =>
+                formatLogToString(
+                    input.steps.map((step) => ({
+                        ...step,
+                        observation: toolResultText(step.observation)
+                    }))
+                )
         }),
         partialedPrompt,
         llmWithStop,

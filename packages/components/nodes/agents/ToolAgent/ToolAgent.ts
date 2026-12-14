@@ -5,7 +5,7 @@ import { ChainValues } from '@langchain/core/utils/types'
 import { RunnableSequence } from '@langchain/core/runnables'
 import { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import { ChatPromptTemplate, MessagesPlaceholder, HumanMessagePromptTemplate, PromptTemplate } from '@langchain/core/prompts'
-import { formatToOpenAIToolMessages } from 'langchain/agents/format_scratchpad/openai_tools'
+import { formatToToolMessagesWithImages } from '../../../src/toolImageContent'
 import { type ToolsAgentStep } from 'langchain/agents/openai/output_parser'
 import {
     extractOutputFromArray,
@@ -453,7 +453,7 @@ const prepareAgent = async (
     const runnableAgent = RunnableSequence.from([
         {
             [inputKey]: (i: { input: string; steps: ToolsAgentStep[] }) => i.input,
-            agent_scratchpad: (i: { input: string; steps: ToolsAgentStep[] }) => formatToOpenAIToolMessages(i.steps),
+            agent_scratchpad: (i: { input: string; steps: ToolsAgentStep[] }) => formatToToolMessagesWithImages(i.steps),
             [memoryKey]: async (_: { input: string; steps: ToolsAgentStep[] }) => {
                 const memorySessionId = flowObj?.sessionId || flowObj?.chatId
                 const messages = (await memory.getChatMessages(memorySessionId, true, prependMessages)) as BaseMessage[]

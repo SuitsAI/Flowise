@@ -5,6 +5,7 @@ import type { ChatGenerationChunk } from '@langchain/core/outputs'
 import { IMultiModalOption, IVisionChatModal } from '../../../src'
 import { BaseChatModelParams } from '@langchain/core/language_models/chat_models'
 import { flowiseMergeOpenAIReasoningParams, patchInnerOpenAIReasoningDelegates } from '../ChatOpenAI/flowiseOpenAIReasoning'
+import { moveToolImagesToUserMessage } from '../../../src/toolImageContent'
 
 export class AzureChatOpenAI extends LangchainAzureChatOpenAI implements IVisionChatModal {
     configuredModel: string
@@ -54,6 +55,14 @@ export class AzureChatOpenAI extends LangchainAzureChatOpenAI implements IVision
         return flowiseMergeOpenAIReasoningParams(this, options)
     }
 
+    async _generate(
+        messages: BaseMessage[],
+        options: Parameters<LangchainAzureChatOpenAI['_generate']>[1],
+        runManager?: CallbackManagerForLLMRun
+    ) {
+        return super._generate(moveToolImagesToUserMessage(messages), options, runManager)
+    }
+
     /** Same as Flowise ChatOpenAI: Responses API stream must forward handleLLMNewToken for SSE. */
     async *_streamResponseChunks(
         messages: BaseMessage[],
@@ -67,8 +76,9 @@ export class AzureChatOpenAI extends LangchainAzureChatOpenAI implements IVision
             _useResponsesApi: (opts: typeof combinedOptions) => boolean
             responses: { _streamResponseChunks: typeof LangchainAzureChatOpenAI.prototype._streamResponseChunks }
         }
+        const nextMessages = moveToolImagesToUserMessage(messages)
         if (self._useResponsesApi(combinedOptions)) {
-            for await (const chunk of self.responses._streamResponseChunks(messages, combinedOptions)) {
+            for await (const chunk of self.responses._streamResponseChunks(nextMessages, combinedOptions)) {
                 const newTokenIndices = {
                     prompt: (options as { promptIndex?: number })?.promptIndex ?? 0,
                     completion: (chunk.generationInfo as { completion?: number } | undefined)?.completion ?? 0
@@ -78,6 +88,6 @@ export class AzureChatOpenAI extends LangchainAzureChatOpenAI implements IVision
             }
             return
         }
-        yield* super._streamResponseChunks(messages, options, runManager)
+        yield* super._streamResponseChunks(nextMessages, options, runManager)
     }
 }

@@ -6,6 +6,7 @@ import { RunnableSequence } from '@langchain/core/runnables'
 import { Tool } from '@langchain/core/tools'
 import { ChatPromptTemplate, HumanMessagePromptTemplate, MessagesPlaceholder } from '@langchain/core/prompts'
 import { formatLogToMessage } from 'langchain/agents/format_scratchpad/log_to_message'
+import { toolResultText } from '../../../src/toolImageContent'
 import { getBaseClasses, transformBracesWithColon } from '../../../src/utils'
 import {
     FlowiseMemory,
@@ -262,7 +263,13 @@ const prepareAgent = async (
     const runnableAgent = RunnableSequence.from([
         {
             [inputKey]: (i: { input: string; tools: Tool[]; steps: AgentStep[] }) => i.input,
-            agent_scratchpad: (i: { input: string; tools: Tool[]; steps: AgentStep[] }) => formatLogToMessage(i.steps),
+            agent_scratchpad: (i: { input: string; tools: Tool[]; steps: AgentStep[] }) =>
+                formatLogToMessage(
+                    i.steps.map((step) => ({
+                        ...step,
+                        observation: toolResultText(step.observation)
+                    }))
+                ),
             tools: (_: { input: string; tools: Tool[]; steps: AgentStep[] }) =>
                 tools.map((tool: Tool) => `${tool.name}: ${tool.description}`),
             [memoryKey]: (_: { input: string; tools: Tool[]; steps: AgentStep[] }) => chatHistoryMsgTxt

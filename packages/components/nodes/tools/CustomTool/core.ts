@@ -3,6 +3,7 @@ import { RunnableConfig } from '@langchain/core/runnables'
 import { StructuredTool, ToolParams } from '@langchain/core/tools'
 import { CallbackManagerForToolRun, Callbacks, CallbackManager, parseCallbackConfigArg } from '@langchain/core/callbacks/manager'
 import { executeJavaScriptCode, createCodeExecutionSandbox, parseWithTypeConversion } from '../../../src/utils'
+import { toolResultToObservation } from '../../../src/toolImageContent'
 import { ICommonObject } from '../../../src/Interface'
 
 class ToolInputParsingException extends Error {
@@ -125,6 +126,10 @@ export class DynamicStructuredTool<
         const sandbox = createCodeExecutionSandbox('', this.variables || [], flow, additionalSandbox)
 
         let response = await executeJavaScriptCode(this.code, sandbox)
+
+        // Same shape as a chat image upload (`type: 'file'`): pass it to the model as image_url content.
+        const imageObservation = toolResultToObservation(response)
+        if (imageObservation) return imageObservation
 
         if (typeof response === 'object') {
             response = JSON.stringify(response)

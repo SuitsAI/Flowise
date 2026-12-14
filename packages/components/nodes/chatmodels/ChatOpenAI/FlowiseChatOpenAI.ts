@@ -4,6 +4,7 @@ import type { BaseMessage } from '@langchain/core/messages'
 import type { ChatGenerationChunk } from '@langchain/core/outputs'
 import { IMultiModalOption, IVisionChatModal } from '../../../src'
 import { flowiseMergeOpenAIReasoningParams, patchInnerOpenAIReasoningDelegates } from './flowiseOpenAIReasoning'
+import { moveToolImagesToUserMessage } from '../../../src/toolImageContent'
 
 export class ChatOpenAI extends LangchainChatOpenAI implements IVisionChatModal {
     configuredModel: string
@@ -51,6 +52,14 @@ export class ChatOpenAI extends LangchainChatOpenAI implements IVisionChatModal 
      * That path yields chunks but does not call runManager.handleLLMNewToken (unlike the Completions
      * stream). Flowise relies on those callbacks for SSE; without them, streaming appears "dead".
      */
+    async _generate(
+        messages: BaseMessage[],
+        options: Parameters<LangchainChatOpenAI['_generate']>[1],
+        runManager?: CallbackManagerForLLMRun
+    ) {
+        return super._generate(moveToolImagesToUserMessage(messages), options, runManager)
+    }
+
     async *_streamResponseChunks(
         messages: BaseMessage[],
         options: Parameters<LangchainChatOpenAI['_streamResponseChunks']>[1],
@@ -63,8 +72,9 @@ export class ChatOpenAI extends LangchainChatOpenAI implements IVisionChatModal 
             _useResponsesApi: (opts: typeof combinedOptions) => boolean
             responses: { _streamResponseChunks: typeof LangchainChatOpenAI.prototype._streamResponseChunks }
         }
+        const nextMessages = moveToolImagesToUserMessage(messages)
         if (self._useResponsesApi(combinedOptions)) {
-            for await (const chunk of self.responses._streamResponseChunks(messages, combinedOptions)) {
+            for await (const chunk of self.responses._streamResponseChunks(nextMessages, combinedOptions)) {
                 const newTokenIndices = {
                     prompt: (options as { promptIndex?: number })?.promptIndex ?? 0,
                     completion: (chunk.generationInfo as { completion?: number } | undefined)?.completion ?? 0
@@ -74,6 +84,6 @@ export class ChatOpenAI extends LangchainChatOpenAI implements IVisionChatModal 
             }
             return
         }
-        yield* super._streamResponseChunks(messages, options, runManager)
+        yield* super._streamResponseChunks(nextMessages, options, runManager)
     }
 }

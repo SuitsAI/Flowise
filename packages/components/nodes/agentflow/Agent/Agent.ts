@@ -17,6 +17,7 @@ import { DEFAULT_SUMMARIZER_TEMPLATE } from '../prompt'
 import { ILLMMessage } from '../Interface.Agentflow'
 import { Tool } from '@langchain/core/tools'
 import { ARTIFACTS_PREFIX, SOURCE_DOCUMENTS_PREFIX, TOOL_ARGS_PREFIX } from '../../../src/agents'
+import { prepareToolResult } from '../../../src/toolImageContent'
 import { flatten } from 'lodash'
 import zodToJsonSchema from 'zod-to-json-schema'
 import { getErrorMessage } from '../../../src/error'
@@ -1854,10 +1855,11 @@ class Agent_Agentflow implements INode {
                         }
                     }
 
-                    // Add tool message to conversation
+                    const prepared = prepareToolResult(toolOutput)
+                    // Add tool message to conversation. Image results use the same image_url block as a file upload.
                     messages.push({
                         role: 'tool',
-                        content: toolOutput,
+                        content: prepared.content,
                         tool_call_id: toolCall.id,
                         name: toolCall.name,
                         additional_kwargs: {
@@ -1870,7 +1872,7 @@ class Agent_Agentflow implements INode {
                     usedTools.push({
                         tool: toolCall.name,
                         toolInput: toolInput ?? toolCall.args,
-                        toolOutput
+                        toolOutput: prepared.toolOutput
                     })
                 } catch (e) {
                     if (options.analyticHandlers && toolIds) {
@@ -2180,10 +2182,11 @@ class Agent_Agentflow implements INode {
                             }
                         }
 
-                        // Add tool message to conversation
+                        const prepared = prepareToolResult(toolOutput)
+                        // Add tool message to conversation. Image results use the same image_url block as a file upload.
                         messages.push({
                             role: 'tool',
-                            content: toolOutput,
+                            content: prepared.content,
                             tool_call_id: toolCall.id,
                             name: toolCall.name,
                             additional_kwargs: {
@@ -2196,7 +2199,7 @@ class Agent_Agentflow implements INode {
                         usedTools.push({
                             tool: toolCall.name,
                             toolInput: toolInput ?? toolCall.args,
-                            toolOutput
+                            toolOutput: prepared.toolOutput
                         })
                     } catch (e) {
                         if (options.analyticHandlers && toolIds) {
