@@ -1,5 +1,6 @@
 import os from 'os'
 import { MCPToolkit } from './core'
+import { McpElicitationAction, McpElicitationValue, settleRunnerElicitation } from './elicitation'
 
 // Separate process so a multi-minute MCP tool cannot block Flowise's event loop.
 // Lower priority than the server: on a busy CPU the API keeps getting time.
@@ -10,12 +11,16 @@ try {
 }
 
 type RunnerMessage = {
-    id: number
-    type: 'list' | 'call'
-    serverParams: any
-    transportType: 'stdio' | 'sse'
+    id?: number
+    type: 'list' | 'call' | 'elicit-result'
+    serverParams?: any
+    transportType?: 'stdio' | 'sse'
     name?: string
     args?: Record<string, unknown>
+    elicitation?: boolean
+    elicitId?: string
+    action?: McpElicitationAction
+    content?: Record<string, McpElicitationValue>
 }
 
 const toolkits = new Map<string, MCPToolkit>()
@@ -46,18 +51,27 @@ async function getToolkit(serverParams: any, transportType: 'stdio' | 'sse'): Pr
 }
 
 process.on('message', (message: RunnerMessage) => {
+    if (message?.type === 'elicit-result' && message.elicitId && message.action) {
+        settleRunnerElicitation(message.elicitId, { action: message.action, content: message.content })
+        return
+    }
+    if (message?.id == null || (message.type !== 'list' && message.type !== 'call') || message.serverParams == null) return
+    const callId = message.id
     void (async () => {
         try {
-            const toolkit = await getToolkit(message.serverParams, message.transportType)
+            const toolkit = await getToolkit(message.serverParams, message.transportType || 'stdio')
             if (message.type === 'list') {
-                process.send?.({ id: message.id, result: JSON.parse(JSON.stringify(toolkit._tools)) })
+                process.send?.({ id: callId, result: JSON.parse(JSON.stringify(toolkit._tools)) })
                 return
             }
-            const result = await toolkit.callTool(message.name || '', message.args || {})
-            process.send?.({ id: message.id, result })
+            const result = await toolkit.callTool(message.name || '', message.args || {}, {
+                callId,
+                elicitation: message.elicitation
+            })
+            process.send?.({ id: callId, result })
         } catch (error) {
             process.send?.({
-                id: message.id,
+                id: callId,
                 error: error instanceof Error ? error.message : String(error)
             })
         }

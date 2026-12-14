@@ -17,3 +17,11 @@ export * from './followUpPrompts'
 export * from './validator'
 export * from './agentflowv2Generator'
 export * from './httpSecurity'
+export {
+    mcpElicitationContext,
+    coerceElicitationContent,
+    MCP_ELICITATION_WAIT_MS,
+    type McpElicitationHandler,
+    type McpElicitationResult,
+    type McpFormElicitationParams
+} from '../nodes/tools/MCP/elicitation'

@@ -21,6 +21,7 @@ import {
     IServerSideEventStreamer,
     isAbortError
 } from 'flowise-components'
+import { runWithMcpFormElicitation } from './mcpElicitation'
 import { StatusCodes } from 'http-status-codes'
 import {
     IncomingInput,
@@ -519,28 +520,30 @@ export const executeFlow = async ({
     const isAgentFlowV2 = chatflow.type === 'AGENTFLOW'
     if (isAgentFlowV2) {
         logger.info(`[executeFlow] Running AGENTFLOW flowId=${chatflowid} chatId=${chatId}`)
-        return executeAgentFlow({
-            componentNodes,
-            incomingInput,
-            chatflow,
-            chatId,
-            evaluationRunId,
-            appDataSource,
-            telemetry,
-            cachePool,
-            usageCacheManager,
-            sseStreamer,
-            baseURL,
-            isInternal,
-            uploadedFilesContent,
-            fileUploads,
-            signal,
-            isTool,
-            orgId,
-            workspaceId,
-            subscriptionId,
-            productId
-        })
+        return runWithMcpFormElicitation(chatId, sseStreamer, !isTool && !!streaming && !!sseStreamer, signal?.signal, () =>
+            executeAgentFlow({
+                componentNodes,
+                incomingInput,
+                chatflow,
+                chatId,
+                evaluationRunId,
+                appDataSource,
+                telemetry,
+                cachePool,
+                usageCacheManager,
+                sseStreamer,
+                baseURL,
+                isInternal,
+                uploadedFilesContent,
+                fileUploads,
+                signal,
+                isTool,
+                orgId,
+                workspaceId,
+                subscriptionId,
+                productId
+            })
+        )
     }
 
     /*** Get chatflows and prepare data  ***/
@@ -844,7 +847,9 @@ export const executeFlow = async ({
         let result: any
         let wasAborted = false
         try {
-            result = await endingNodeInstance.run(endingNodeData, finalQuestion, runParams)
+            result = await runWithMcpFormElicitation(chatId, sseStreamer, !isTool && !!streaming && !!sseStreamer, signal?.signal, () =>
+                endingNodeInstance.run(endingNodeData, finalQuestion, runParams)
+            )
             if (result && typeof result === 'object' && result.aborted) {
                 wasAborted = true
             }

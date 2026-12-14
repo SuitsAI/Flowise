@@ -151,6 +151,9 @@ export class RedisEventSubscriber {
             case 'action':
                 this.sseStreamer.streamActionEvent(chatId, data)
                 break
+            case 'mcpElicitation':
+                this.sseStreamer.streamCustomEvent(chatId, 'mcpElicitation', data)
+                break
             case 'abort':
                 this.sseStreamer.streamAbortEvent(chatId, data)
                 break

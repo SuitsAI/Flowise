@@ -3,11 +3,11 @@ import logger from './utils/logger'
 
 export const ABORT_REDIS_CHANNEL = 'flowise:chatmessage:abort'
 
-function isRedisConfigured(): boolean {
+export function isRedisConfigured(): boolean {
     return !!(process.env.REDIS_URL || process.env.REDIS_HOST)
 }
 
-function createRedisClient() {
+export function createRedisClient() {
     if (process.env.REDIS_URL) {
         return createClient({
             url: process.env.REDIS_URL,

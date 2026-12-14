@@ -60,6 +60,7 @@ import ChatFeedbackContentDialog from '@/ui-component/dialog/ChatFeedbackContent
 import StarterPromptsCard from '@/ui-component/cards/StarterPromptsCard'
 import AgentReasoningCard from './AgentReasoningCard'
 import AgentExecutedDataCard from './AgentExecutedDataCard'
+import McpElicitationForm from './McpElicitationForm'
 import { ImageButton, ImageSrc, ImageBackdrop, ImageMarked } from '@/ui-component/button/ImageButton'
 import CopyToClipboardButton from '@/ui-component/button/CopyToClipboardButton'
 import ThumbsUpButton from '@/ui-component/button/ThumbsUpButton'
@@ -195,6 +196,7 @@ const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setP
     const [sourceDialogProps, setSourceDialogProps] = useState({})
     const [chatId, setChatId] = useState(uuidv4())
     const [isMessageStopping, setIsMessageStopping] = useState(false)
+    const [mcpElicitation, setMcpElicitation] = useState(null)
     const [uploadedFiles, setUploadedFiles] = useState([])
     const [imageUploadAllowedTypes, setImageUploadAllowedTypes] = useState('')
     const [fileUploadAllowedTypes, setFileUploadAllowedTypes] = useState('')
@@ -1145,6 +1147,13 @@ const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setP
                     case 'action':
                         updateLastMessageAction(payload.data)
                         break
+                    case 'mcpElicitation':
+                        if (payload.data?.dismissed) {
+                            setMcpElicitation((current) => (current?.elicitId === payload.data.elicitId ? null : current))
+                        } else {
+                            setMcpElicitation(payload.data)
+                        }
+                        break
                     case 'nextAgent':
                         updateLastMessageNextAgent(payload.data)
                         break
@@ -1195,8 +1204,19 @@ const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setP
         })
     }
 
+    const submitMcpElicitation = async (action, content) => {
+        await predictionApi.submitMcpElicitation({
+            elicitId: mcpElicitation?.elicitId,
+            chatId,
+            action,
+            content
+        })
+        setMcpElicitation(null)
+    }
+
     const closeResponse = () => {
         cleanupCalledTools()
+        setMcpElicitation(null)
         setLoading(false)
         setUserInput('')
         setUploadedFiles([])
@@ -2971,6 +2991,9 @@ const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setP
             <Divider sx={{ width: '100%' }} />
 
             <div className='center'>
+                {mcpElicitation && (
+                    <McpElicitationForm key={mcpElicitation.elicitId} request={mcpElicitation} onSubmit={submitMcpElicitation} />
+                )}
                 {previews && previews.length > 0 && (
                     <Box sx={{ width: '100%', mb: 1.5, display: 'flex', alignItems: 'center' }}>
                         {previews.map((item, index) => (

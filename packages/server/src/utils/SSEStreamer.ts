@@ -42,6 +42,8 @@ export class SSEStreamer implements IServerSideEventStreamer {
                 data: data
             }
             client.response.write('message:\ndata:' + JSON.stringify(clientResponse) + '\n\n')
+            const res = client.response as any
+            if (typeof res.flush === 'function') res.flush()
         }
     }
 

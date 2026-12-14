@@ -1,4 +1,4 @@
-import { CallToolRequest, CallToolResultSchema, ListToolsResult, ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js'
+import { CallToolRequest, CallToolResultSchema, ElicitRequestSchema, ListToolsResult, ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport, StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { BaseToolkit, tool, Tool } from '@langchain/core/tools'
@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { callMcpRunner } from './mcpBridge'
+import { McpFormElicitationParams, elicitationToolTimeout, requestElicitationFromParent } from './elicitation'
 
 const MCP_IDLE_CLOSE_MS = 120_000
 // A dead Streamable HTTP endpoint otherwise sits until the SDK's 60s request timeout
@@ -39,6 +40,7 @@ export class MCPToolkit extends BaseToolkit {
     private initPromise: Promise<void> | null = null
     private requestQueue: Promise<void> = Promise.resolve()
     private preferredRemoteTransport: 'streamable' | 'sse' | null = null
+    private stdioCallId: number | null = null
 
     constructor(serverParams: StdioServerParameters | any, transportType: 'stdio' | 'sse') {
         super()
@@ -46,20 +48,44 @@ export class MCPToolkit extends BaseToolkit {
         this.transportType = transportType
     }
 
-    private newClient(): Client {
-        return new Client(
+    private newClient(callId?: number): Client {
+        const client = new Client(
             {
                 name: 'flowise-client',
                 version: '1.0.0'
             },
             {
-                capabilities: {}
+                capabilities: {
+                    elicitation: {
+                        form: {}
+                    }
+                }
             }
         )
+        client.setRequestHandler(ElicitRequestSchema, async (request, extra) => {
+            if (request.params.mode === 'url') {
+                return { action: 'decline' }
+            }
+            const activeCallId = callId ?? this.stdioCallId
+            if (activeCallId == null) {
+                return { action: 'cancel' }
+            }
+            const result = await requestElicitationFromParent(
+                activeCallId,
+                {
+                    message: request.params.message,
+                    requestedSchema: request.params.requestedSchema as McpFormElicitationParams['requestedSchema']
+                },
+                extra.signal
+            )
+            if (result.action !== 'accept') return { action: result.action }
+            return { action: 'accept', content: result.content ?? {} }
+        })
+        return client
     }
 
     // Method to create a new client with transport
-    async createClient(): Promise<Client> {
+    async createClient(callId?: number): Promise<Client> {
         if (this.transportType === 'stdio') {
             const client = this.newClient()
 
@@ -93,10 +119,10 @@ export class MCPToolkit extends BaseToolkit {
         const headers = this.serverParams.headers
 
         if (this.preferredRemoteTransport === 'sse') {
-            return this.connectSse(baseUrl, headers)
+            return this.connectSse(baseUrl, headers, callId)
         }
         if (this.preferredRemoteTransport === 'streamable') {
-            return this.connectStreamable(baseUrl, headers)
+            return this.connectStreamable(baseUrl, headers, undefined, callId)
         }
 
         const configuredTimeout = Number(this.serverParams.options?.timeout)
@@ -106,12 +132,12 @@ export class MCPToolkit extends BaseToolkit {
                 : MCP_TRANSPORT_PROBE_TIMEOUT_MS
 
         try {
-            const client = await this.connectStreamable(baseUrl, headers, { timeout: probeTimeout })
+            const client = await this.connectStreamable(baseUrl, headers, { timeout: probeTimeout }, callId)
             this.preferredRemoteTransport = 'streamable'
             return client
         } catch (streamableError: any) {
             try {
-                const client = await this.connectSse(baseUrl, headers)
+                const client = await this.connectSse(baseUrl, headers, callId)
                 this.preferredRemoteTransport = 'sse'
                 return client
             } catch (sseError) {
@@ -124,8 +150,13 @@ export class MCPToolkit extends BaseToolkit {
         }
     }
 
-    private async connectStreamable(baseUrl: URL, headers: Record<string, string> | undefined, requestOptions?: { timeout: number }) {
-        const client = this.newClient()
+    private async connectStreamable(
+        baseUrl: URL,
+        headers: Record<string, string> | undefined,
+        requestOptions?: { timeout: number },
+        callId?: number
+    ) {
+        const client = this.newClient(callId)
         try {
             const transport = headers
                 ? new StreamableHTTPClientTransport(baseUrl, { requestInit: { headers } })
@@ -138,8 +169,8 @@ export class MCPToolkit extends BaseToolkit {
         }
     }
 
-    private async connectSse(baseUrl: URL, headers: Record<string, string> | undefined) {
-        const client = this.newClient()
+    private async connectSse(baseUrl: URL, headers: Record<string, string> | undefined, callId?: number) {
+        const client = this.newClient(callId)
         try {
             const transport = headers
                 ? new SSEClientTransport(baseUrl, {
@@ -264,7 +295,11 @@ export class MCPToolkit extends BaseToolkit {
         await this.forceClose()
     }
 
-    async callTool(name: string, args: Record<string, unknown>): Promise<string> {
+    async callTool(
+        name: string,
+        args: Record<string, unknown>,
+        meta?: { callId?: number; elicitation?: boolean }
+    ): Promise<string> {
         // The runner process does the actual I/O. Doing it here stalls every other request for the whole tool call.
         if (process.env.FLOWISE_MCP_RUNNER !== '1') {
             return callMcpRunner({
@@ -277,13 +312,15 @@ export class MCPToolkit extends BaseToolkit {
         }
 
         const req: CallToolRequest = { method: 'tools/call', params: { name, arguments: args } }
-        const requestOptions = this.serverParams.options
+        const requestOptions = meta?.elicitation
+            ? { ...(this.serverParams.options || {}), timeout: elicitationToolTimeout(this.serverParams.options?.timeout) }
+            : this.serverParams.options
 
         // Remote sessions that stay open keep an SSE body alive. The next call then
         // waits until timeout, and the open fetch holds a connection the rest of the
         // process needs. Open a client for this call only.
         if (this.transportType !== 'stdio') {
-            const client = await this.createClient()
+            const client = await this.createClient(meta?.callId)
             try {
                 const res = await client.request(req, CallToolResultSchema, requestOptions)
                 return formatToolResult(res)
@@ -295,6 +332,7 @@ export class MCPToolkit extends BaseToolkit {
         // One stdio process, one request at a time. Overlapped writes deadlock the
         // child (it stops answering) and the chat request sits until timeout.
         return this.enqueue(async () => {
+            this.stdioCallId = meta?.callId ?? null
             try {
                 const res = await this.withClient((client) => client.request(req, CallToolResultSchema, requestOptions))
                 return formatToolResult(res)
@@ -303,6 +341,8 @@ export class MCPToolkit extends BaseToolkit {
                     await this.forceClose()
                 }
                 throw error
+            } finally {
+                this.stdioCallId = null
             }
         })
     }

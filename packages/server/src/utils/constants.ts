@@ -10,6 +10,7 @@ export const WHITELIST_URLS = [
     '/api/v1/public-chatbotConfig',
     '/api/v1/public-executions',
     '/api/v1/prediction/',
+    '/api/v1/mcp-elicitation',
     '/api/v1/vector/upsert/',
     '/api/v1/node-icon/',
     '/api/v1/components-credentials-icon/',
