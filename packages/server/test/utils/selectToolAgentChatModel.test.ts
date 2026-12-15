@@ -316,6 +316,34 @@ describe('selectToolAgentChatModel disabled tools', () => {
         expect(selected.nodes.map((item) => item.id)).not.toContain('calculator_0')
     })
 
+    it('adds a connected tool that is missing from the tools input', () => {
+        const { nodes, edges } = toolFlow()
+        const agent = nodes.find((item) => item.id === 'toolAgent_0')
+        if (agent) {
+            agent.data.inputs.disabledTools = ''
+            agent.data.inputs.tools = ['{{requestsGet_0.data.instance}}']
+        }
+
+        const selected = selectToolAgentChatModel({ nodes, edges })
+
+        expect(selected.nodes.find((item) => item.id === 'toolAgent_0')?.data.inputs.tools).toEqual([
+            '{{requestsGet_0.data.instance}}',
+            '{{calculator_0.data.instance}}'
+        ])
+        expect(selected.nodes.map((item) => item.id)).toContain('calculator_0')
+    })
+
+    it('does not add back a tool that Disabled Tools turned off', () => {
+        const { nodes, edges } = toolFlow()
+        const agent = nodes.find((item) => item.id === 'toolAgent_0')
+        if (agent) agent.data.inputs.tools = ['{{requestsGet_0.data.instance}}']
+
+        const selected = selectToolAgentChatModel({ nodes, edges })
+
+        expect(selected.nodes.find((item) => item.id === 'toolAgent_0')?.data.inputs.tools).toEqual(['{{requestsGet_0.data.instance}}'])
+        expect(selected.nodes.map((item) => item.id)).not.toContain('calculator_0')
+    })
+
     it('keeps a disabled tool that is still connected somewhere else', () => {
         const { nodes, edges } = toolFlow()
         nodes.push(node('otherAgent_0', 'toolAgent', { tools: ['{{calculator_0.data.instance}}'] }))

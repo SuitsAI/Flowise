@@ -149,6 +149,13 @@ export const replaceBase64ImagesWithFileReferences = (
 
     for (let i = 0; i < updatedMessages.length; i++) {
         const message = updatedMessages[i]
+        if (message.role === 'tool' && Array.isArray(message.content)) {
+            const textParts = message.content.filter((item: { type?: string }) => item?.type !== 'image_url')
+            message.content =
+                textParts.length === 1 && textParts[0]?.type === 'text' ? textParts[0].text : textParts
+            continue
+        }
+
         if (message.content && Array.isArray(message.content)) {
             for (let j = 0; j < message.content.length; j++) {
                 const item = message.content[j]

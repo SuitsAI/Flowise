@@ -3,7 +3,7 @@ import { RunnableSequence, RunnablePassthrough, RunnableConfig } from '@langchai
 import { ChatPromptTemplate, MessagesPlaceholder, HumanMessagePromptTemplate } from '@langchain/core/prompts'
 import { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import { HumanMessage } from '@langchain/core/messages'
-import { formatToOpenAIToolMessages } from 'langchain/agents/format_scratchpad/openai_tools'
+import { formatToToolMessagesWithImages } from '../../../src/toolImageContent'
 import { type ToolsAgentStep } from 'langchain/agents/openai/output_parser'
 import { INode, INodeData, INodeParams, IMultiAgentNode, ITeamState, ICommonObject, MessageContentImageUrl } from '../../../src/Interface'
 import { ToolCallingAgentOutputParser, AgentExecutor } from '../../../src/agents'
@@ -208,7 +208,7 @@ async function createAgent(
             agent = RunnableSequence.from([
                 RunnablePassthrough.assign({
                     //@ts-ignore
-                    agent_scratchpad: (input: { steps: ToolsAgentStep[] }) => formatToOpenAIToolMessages(input.steps)
+                    agent_scratchpad: (input: { steps: ToolsAgentStep[] }) => formatToToolMessagesWithImages(input.steps)
                 }),
                 prompt,
                 modelWithTools,
@@ -218,7 +218,7 @@ async function createAgent(
             agent = RunnableSequence.from([
                 RunnablePassthrough.assign({
                     //@ts-ignore
-                    agent_scratchpad: (input: { steps: ToolsAgentStep[] }) => formatToOpenAIToolMessages(input.steps)
+                    agent_scratchpad: (input: { steps: ToolsAgentStep[] }) => formatToToolMessagesWithImages(input.steps)
                 }),
                 RunnablePassthrough.assign(transformObjectPropertyToFunction(workerInputVariablesValues)),
                 prompt,

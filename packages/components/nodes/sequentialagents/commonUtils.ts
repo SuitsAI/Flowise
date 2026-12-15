@@ -247,7 +247,9 @@ export const restructureMessages = (llm: BaseChatModel, state: ISeqAgentsState) 
             message.content = JSON.stringify(message.content)
         }
 
-        if (typeof message.content === 'string') {
+        const hasToolImage =
+            Array.isArray(message.content) && message.content.some((part) => (part as { type?: string })?.type === 'image_url')
+        if (typeof message.content === 'string' || hasToolImage) {
             messages.push(message)
         }
     }

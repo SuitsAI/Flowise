@@ -21,6 +21,7 @@ import {
 } from '../../../src/Interface'
 import { AgentExecutor } from '../../../src/agents'
 import { addImagesToMessages, llmSupportsVision } from '../../../src/multiModalUtils'
+import { prepareToolResult } from '../../../src/toolImageContent'
 import { checkInputs, Moderation, streamResponse } from '../../moderation/Moderation'
 import { formatResponse } from '../../outputparsers/OutputParserHelpers'
 
@@ -312,13 +313,20 @@ const constructScratchPad = async (steps: AgentStep[]): Promise<BaseMessage[]> =
     const thoughts: BaseMessage[] = []
     for (const step of steps) {
         thoughts.push(new AIMessage(step.action.log))
-        thoughts.push(
-            new HumanMessage(
-                renderTemplate(TEMPLATE_TOOL_RESPONSE, 'f-string', {
-                    observation: step.observation
+        const prepared = prepareToolResult(step.observation)
+        const text = renderTemplate(TEMPLATE_TOOL_RESPONSE, 'f-string', {
+            observation: prepared.toolOutput
+        })
+        if (Array.isArray(prepared.content)) {
+            const images = prepared.content.filter((part) => part.type === 'image_url')
+            thoughts.push(
+                new HumanMessage({
+                    content: [{ type: 'text', text }, ...images]
                 })
             )
-        )
+        } else {
+            thoughts.push(new HumanMessage(text))
+        }
     }
     return thoughts
 }

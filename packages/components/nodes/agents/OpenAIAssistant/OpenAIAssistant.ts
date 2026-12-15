@@ -17,7 +17,7 @@ import { zodToJsonSchema } from 'zod-to-json-schema'
 import { AnalyticHandler } from '../../../src/handler'
 import { Moderation, checkInputs, streamResponse } from '../../moderation/Moderation'
 import { formatResponse } from '../../outputparsers/OutputParserHelpers'
-import { addSingleFileToStorage } from '../../../src/storageUtils'
+import { addSingleFileToStorage, saveArtifactsToConversationFolder } from '../../../src/storageUtils'
 import { DynamicStructuredTool } from '../../tools/OpenAPIToolkit/core'
 
 const lenticularBracketRegex = /【[^】]*】/g
@@ -631,6 +631,7 @@ class OpenAIAssistant_Agents implements INode {
 
                 await analyticHandlers.onLLMEnd(llmIds, llmOutput)
                 await analyticHandlers.onChainEnd(parentIds, messageData, true)
+                await saveArtifactsToConversationFolder([...artifacts, ...fileAnnotations], options, nodeData)
 
                 return {
                     text,
@@ -921,6 +922,7 @@ class OpenAIAssistant_Agents implements INode {
 
             await analyticHandlers.onLLMEnd(llmIds, llmOutput)
             await analyticHandlers.onChainEnd(parentIds, messageData, true)
+            await saveArtifactsToConversationFolder([...artifacts, ...fileAnnotations], options, nodeData)
 
             return {
                 text: returnVal,

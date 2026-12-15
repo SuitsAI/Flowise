@@ -13,11 +13,13 @@ import { AIMessage, AIMessageChunk, BaseMessage, ToolMessage } from '@langchain/
 import { StructuredTool } from '@langchain/core/tools'
 import { RunnableConfig } from '@langchain/core/runnables'
 import { ARTIFACTS_PREFIX, SOURCE_DOCUMENTS_PREFIX, TOOL_ARGS_PREFIX } from '../../../src/agents'
+import { prepareToolResult } from '../../../src/toolImageContent'
 import { Document } from '@langchain/core/documents'
 import { DataSource } from 'typeorm'
 import { MessagesState, RunnableCallable, customGet } from '../commonUtils'
 import { getVars, prepareSandboxVars, executeJavaScriptCode, createCodeExecutionSandbox } from '../../../src/utils'
 import { getErrorMessage } from '../../../src/error'
+import { saveArtifactsToConversationFolder } from '../../../src/storageUtils'
 import { ChatPromptTemplate } from '@langchain/core/prompts'
 
 const defaultApprovalPrompt = `You are about to execute tool: {tools}. Ask if user want to proceed`
@@ -472,6 +474,8 @@ class ToolNode<T extends IStateWithMessages | BaseMessage[] | MessagesState> ext
                     }
                 }
 
+                await saveArtifactsToConversationFolder(artifacts, this.options, this.nodeData)
+
                 let toolInput
                 if (typeof output === 'string' && output.includes(TOOL_ARGS_PREFIX)) {
                     const outputArray = output.split(TOOL_ARGS_PREFIX)
@@ -483,9 +487,10 @@ class ToolNode<T extends IStateWithMessages | BaseMessage[] | MessagesState> ext
                     }
                 }
 
+                const prepared = prepareToolResult(output)
                 return new ToolMessage({
                     name: tool.name,
-                    content: typeof output === 'string' ? output : JSON.stringify(output),
+                    content: prepared.content,
                     tool_call_id: call.id!,
                     additional_kwargs: {
                         sourceDocuments,
@@ -495,7 +500,7 @@ class ToolNode<T extends IStateWithMessages | BaseMessage[] | MessagesState> ext
                             {
                                 tool: tool.name ?? '',
                                 toolInput: toolInput ?? call.args,
-                                toolOutput: output
+                                toolOutput: prepared.toolOutput
                             }
                         ]
                     }
