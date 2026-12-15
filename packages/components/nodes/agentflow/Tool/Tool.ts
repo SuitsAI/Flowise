@@ -4,6 +4,7 @@ import { processTemplateVariables } from '../../../src/utils'
 import { saveArtifactsToConversationFolder } from '../../../src/storageUtils'
 import { Tool } from '@langchain/core/tools'
 import { ARTIFACTS_PREFIX, TOOL_ARGS_PREFIX } from '../../../src/agents'
+import { toolResultText } from '../../../src/toolImageContent'
 import zodToJsonSchema from 'zod-to-json-schema'
 
 interface IToolInputArgs {
@@ -326,6 +327,9 @@ class Tool_Agentflow implements INode {
 
             if (typeof toolOutput === 'object') {
                 toolOutput = JSON.stringify(toolOutput, null, 2)
+            }
+            if (typeof toolOutput === 'string') {
+                toolOutput = toolResultText(toolOutput)
             }
 
             if (isStreamable) {

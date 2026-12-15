@@ -34,6 +34,7 @@ import { ChatGeneration, ChatGenerationChunk, ChatResult } from '@langchain/core
 import { isLangChainTool } from '@langchain/core/utils/function_calling'
 import { v4 as uuidv4 } from 'uuid'
 import { ARTIFACTS_PREFIX } from '../../../../src/agents'
+import { prepareToolResult } from '../../../../src/toolImageContent'
 import { addSingleFileToStorage } from '../../../../src/storageUtils'
 import { GoogleGenerativeAIToolType } from './types.js'
 import { jsonSchemaToGeminiParameters, schemaToGenerativeAIParameters } from './zod_to_genai_parameters.js'
@@ -381,6 +382,45 @@ function _convertLangChainContentToPart(content: MessageContentComplex, isMultim
     }
 }
 
+function toolMessageToGeminiParts(
+    message: ToolMessage | ToolMessageChunk,
+    isMultimodalModel: boolean
+): { textResult: string; imageParts: Part[] } {
+    const imageParts: Part[] = []
+    const appendImage = (part: MessageContentComplex) => {
+        try {
+            const converted = _convertLangChainContentToPart(part, isMultimodalModel)
+            if (converted) imageParts.push(converted)
+        } catch (error) {
+            console.error('Failed to attach tool image for Gemini:', error)
+        }
+    }
+
+    if (typeof message.content === 'string') {
+        const prepared = prepareToolResult(message.content)
+        if (Array.isArray(prepared.content)) {
+            for (const part of prepared.content) {
+                if (part.type === 'image_url') appendImage(part)
+            }
+        }
+        return { textResult: prepared.toolOutput, imageParts }
+    }
+
+    if (Array.isArray(message.content)) {
+        const texts: string[] = []
+        for (const part of message.content) {
+            if (part.type === 'text' && typeof part.text === 'string') {
+                texts.push(part.text)
+            } else if (part.type === 'image_url') {
+                appendImage(part)
+            }
+        }
+        return { textResult: texts.join('\n') || 'Returned an image.', imageParts }
+    }
+
+    return { textResult: '', imageParts }
+}
+
 export function convertMessageContentToParts(message: BaseMessage, isMultimodalModel: boolean, previousMessages: BaseMessage[]): Part[] {
     if (isToolMessage(message)) {
         const messageName = message.name ?? inferToolNameFromPreviousMessages(message, previousMessages)
@@ -390,31 +430,17 @@ export function convertMessageContentToParts(message: BaseMessage, isMultimodalM
             )
         }
 
-        const result = Array.isArray(message.content)
-            ? (message.content.map((c) => _convertLangChainContentToPart(c, isMultimodalModel)).filter((p) => p !== undefined) as Part[])
-            : message.content
-
-        if (message.status === 'error') {
-            return [
-                {
-                    functionResponse: {
-                        name: messageName,
-                        // The API expects an object with an `error` field if the function call fails.
-                        // `error` must be a valid object (not a string or array), so we wrap `message.content` here
-                        response: { error: { details: result } }
-                    }
-                }
-            ]
-        }
+        const { textResult, imageParts } = toolMessageToGeminiParts(message, isMultimodalModel)
+        const response = message.status === 'error' ? { error: { details: textResult } } : { result: textResult }
 
         return [
             {
                 functionResponse: {
                     name: messageName,
-                    // again, can't have a string or array value for `response`, so we wrap it as an object here
-                    response: { result }
+                    response
                 }
-            }
+            },
+            ...imageParts
         ]
     }
 

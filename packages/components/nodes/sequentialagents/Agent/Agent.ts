@@ -4,7 +4,7 @@ import { RunnableSequence, RunnablePassthrough, RunnableConfig } from '@langchai
 import { ChatPromptTemplate, MessagesPlaceholder, HumanMessagePromptTemplate, BaseMessagePromptTemplateLike } from '@langchain/core/prompts'
 import { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import { AIMessage, AIMessageChunk, BaseMessage, HumanMessage, ToolMessage } from '@langchain/core/messages'
-import { formatToOpenAIToolMessages } from 'langchain/agents/format_scratchpad/openai_tools'
+import { formatToToolMessagesWithImages, prepareToolResult } from '../../../src/toolImageContent'
 import { type ToolsAgentStep } from 'langchain/agents/openai/output_parser'
 import { StringOutputParser } from '@langchain/core/output_parsers'
 import {
@@ -660,7 +660,7 @@ async function createAgent(
             agent = RunnableSequence.from([
                 RunnablePassthrough.assign({
                     //@ts-ignore
-                    agent_scratchpad: (input: { steps: ToolsAgentStep[] }) => formatToOpenAIToolMessages(input.steps)
+                    agent_scratchpad: (input: { steps: ToolsAgentStep[] }) => formatToToolMessagesWithImages(input.steps)
                 }),
                 prompt,
                 modelWithTools,
@@ -672,7 +672,7 @@ async function createAgent(
             agent = RunnableSequence.from([
                 RunnablePassthrough.assign({
                     //@ts-ignore
-                    agent_scratchpad: (input: { steps: ToolsAgentStep[] }) => formatToOpenAIToolMessages(input.steps)
+                    agent_scratchpad: (input: { steps: ToolsAgentStep[] }) => formatToToolMessagesWithImages(input.steps)
                 }),
                 RunnablePassthrough.assign(transformObjectPropertyToFunction(agentInputVariablesValues, state)),
                 prompt,
@@ -1089,9 +1089,10 @@ class ToolNode<T extends BaseMessage[] | MessagesState> extends RunnableCallable
                     }
                 }
 
+                const prepared = prepareToolResult(output)
                 return new ToolMessage({
                     name: tool.name,
-                    content: typeof output === 'string' ? output : JSON.stringify(output),
+                    content: prepared.content,
                     tool_call_id: call.id!,
                     additional_kwargs: {
                         sourceDocuments,
@@ -1101,7 +1102,7 @@ class ToolNode<T extends BaseMessage[] | MessagesState> extends RunnableCallable
                             {
                                 tool: tool.name ?? '',
                                 toolInput: toolInput ?? call.args,
-                                toolOutput: output
+                                toolOutput: prepared.toolOutput
                             }
                         ]
                     }
