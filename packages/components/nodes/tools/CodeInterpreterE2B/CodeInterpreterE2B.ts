@@ -26,7 +26,9 @@ The code should NOT be wrapped in backticks. \
 All python packages including requests, matplotlib, scipy, numpy, pandas, \
 etc are available. Create and display chart using "plt.show()". \
 Save generated files (plots, CSVs, and other outputs) to /conversation/generated. \
-Those files are returned as links. Read and write other conversation files under /conversation.`
+Those files are returned as links. Read and write other conversation files under /conversation. \
+Always set taskDescription to a short plain-language explanation of what the code is doing. \
+That text is shown to the user and is not executed.`
 const NAME = 'code_interpreter'
 
 const CONVERSATION_MOUNT_PATH = '/conversation'
@@ -318,6 +320,18 @@ class Code_Interpreter_Tools implements INode {
             name: toolName ?? NAME,
             apiKey: e2bApiKey,
             schema: z.object({
+                taskDescription: z
+                  .string()
+                  .min(1, "Task description must not be empty")
+                  .describe(
+                    [
+                      "Short plain-language explanation of what this run is doing, written for the user watching the chat.",
+                      "Shown in the tool display so the user can follow along.",
+                      "This value is not executed and is not sent to the sandbox.",
+                      "One or two sentences. Do not include code or shell commands."
+                    ].join("\n")
+                  ),
+
                 code: z
                   .string()
                   .min(1, "Code must not be empty")
@@ -495,6 +509,10 @@ export class E2BTool extends StructuredTool {
             return 'No input provided'
         }
 
+        // taskDescription is for the tool display only. Only code and command reach the sandbox.
+        const code = arg.code as string
+        const command = arg.command as string | undefined
+
         // Use a local variable (not a class field) so concurrent invocations of the same
         // tool instance don't clobber each other's sandbox reference.
         // A sandbox created for this call is killed in `finally`. A sandbox opened with
@@ -538,11 +556,11 @@ export class E2BTool extends StructuredTool {
                 }
             }
 
-            if (arg?.command) {
-                await sandbox.commands.run(arg?.command)
+            if (command) {
+                await sandbox.commands.run(command)
             }
 
-            const execution = await sandbox.runCode(arg?.code, {
+            const execution = await sandbox.runCode(code, {
                 language: 'python',
                 timeoutMs: sandboxTimeoutMs,
                 requestTimeoutMs: sandboxTimeoutMs
