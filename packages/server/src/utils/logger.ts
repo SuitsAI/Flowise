@@ -20,6 +20,75 @@ let gcsServerStream: any
 let gcsErrorStream: any
 let gcsServerReqStream: any
 
+// A hung WriteLogEntries call must not stall request handling. Winston waits
+// until transport.log invokes its callback, and the Logging client waits up to
+// 60s. Release Winston immediately, keep only a few RPCs in flight, and pause
+// further calls after a failure or a timeout.
+const GCS_MAX_IN_FLIGHT = 4
+const GCS_WRITE_TIMEOUT_MS = 2000
+const GCS_COOLDOWN_MS = 60_000
+const GCS_ERROR_LOG_INTERVAL_MS = 60_000
+
+let gcsInFlight = 0
+let gcsDisabledUntil = 0
+let gcsLastErrorLog = 0
+
+function noteGcsError(err: unknown) {
+    gcsDisabledUntil = Date.now() + GCS_COOLDOWN_MS
+    const now = Date.now()
+    if (now - gcsLastErrorLog < GCS_ERROR_LOG_INTERVAL_MS) return
+    gcsLastErrorLog = now
+    console.error('Error logging to GCS: ' + err)
+}
+
+function createGcsTransport(logName: string) {
+    const transport = new LoggingWinston({
+        projectId: process.env.GOOGLE_CLOUD_STORAGE_PROJ_ID,
+        keyFilename: process.env.GOOGLE_CLOUD_STORAGE_CREDENTIAL,
+        logName,
+        // One attempt. The client default retries for 60s with no response,
+        // which is what wedged the process.
+        autoRetry: false,
+        maxRetries: 0,
+        defaultCallback: (err: any) => {
+            if (err) noteGcsError(err)
+        }
+    } as ConstructorParameters<typeof LoggingWinston>[0])
+
+    const originalLog = transport.log.bind(transport)
+    transport.log = ((info: any, callback: (...args: any[]) => void) => {
+        setImmediate(callback)
+        if (Date.now() < gcsDisabledUntil || gcsInFlight >= GCS_MAX_IN_FLIGHT) return
+
+        gcsInFlight++
+        let settled = false
+        const finish = () => {
+            if (settled) return
+            settled = true
+            gcsInFlight--
+        }
+        const timer = setTimeout(() => {
+            noteGcsError(`WriteLogEntries exceeded ${GCS_WRITE_TIMEOUT_MS}ms`)
+            finish()
+        }, GCS_WRITE_TIMEOUT_MS)
+        timer.unref()
+
+        try {
+            originalLog(info, (err?: any) => {
+                clearTimeout(timer)
+                if (err) noteGcsError(err)
+                finish()
+            })
+        } catch (err) {
+            clearTimeout(timer)
+            noteGcsError(err)
+            finish()
+        }
+    }) as typeof transport.log
+
+    return transport
+}
+
 let requestLogger: any
 
 if (process.env.STORAGE_TYPE === 's3') {
@@ -74,27 +143,9 @@ if (process.env.STORAGE_TYPE === 's3') {
 }
 
 if (process.env.STORAGE_TYPE === 'gcs') {
-    const config = {
-        projectId: process.env.GOOGLE_CLOUD_STORAGE_PROJ_ID,
-        keyFilename: process.env.GOOGLE_CLOUD_STORAGE_CREDENTIAL,
-        defaultCallback: (err: any) => {
-            if (err) {
-                console.error('Error logging to GCS: ' + err)
-            }
-        }
-    }
-    gcsServerStream = new LoggingWinston({
-        ...config,
-        logName: 'server'
-    })
-    gcsErrorStream = new LoggingWinston({
-        ...config,
-        logName: 'error'
-    })
-    gcsServerReqStream = new LoggingWinston({
-        ...config,
-        logName: 'requests'
-    })
+    gcsServerStream = createGcsTransport('server')
+    gcsErrorStream = createGcsTransport('error')
+    gcsServerReqStream = createGcsTransport('requests')
 }
 // expect the log dir be relative to the projects root
 const logDir = config.logging.dir
