@@ -29,7 +29,7 @@ class ChatAnthropic_ChatModels implements INode {
     constructor() {
         this.label = 'ChatAnthropic'
         this.name = 'chatAnthropic'
-        this.version = 10
+        this.version = 10.1
         this.type = 'ChatAnthropic'
         this.icon = 'Anthropic.svg'
         this.category = 'Chat Models'
@@ -62,7 +62,7 @@ class ChatAnthropic_ChatModels implements INode {
                 step: 0.1,
                 default: 0.9,
                 description:
-                    'Not supported on Claude Sonnet 5.5, Claude Sonnet 5, Claude Opus 5.5, Claude Opus 5, and Opus 4.7+ (sampling parameters are omitted for those models).',
+                    'Not supported on Claude Fable 5.2, Claude Opus 5.6, Claude Sonnet 5.6, Claude Haiku 5.5, Claude Sonnet 5.5, Claude Sonnet 5, Claude Opus 5.5, Claude Opus 5, and Opus 4.7+ (sampling parameters are omitted for those models).',
                 optional: true
             },
             {
@@ -86,7 +86,8 @@ class ChatAnthropic_ChatModels implements INode {
                 name: 'topP',
                 type: 'number',
                 step: 0.1,
-                description: 'Not supported on Claude Sonnet 5.5, Claude Sonnet 5, Claude Opus 5.5, Claude Opus 5, and Opus 4.7+.',
+                description:
+                    'Not supported on Claude Fable 5.2, Claude Opus 5.6, Claude Sonnet 5.6, Claude Haiku 5.5, Claude Sonnet 5.5, Claude Sonnet 5, Claude Opus 5.5, Claude Opus 5, and Opus 4.7+.',
                 optional: true,
                 additionalParams: true
             },
@@ -95,7 +96,8 @@ class ChatAnthropic_ChatModels implements INode {
                 name: 'topK',
                 type: 'number',
                 step: 0.1,
-                description: 'Not supported on Claude Sonnet 5.5, Claude Sonnet 5, Claude Opus 5.5, Claude Opus 5, and Opus 4.7+.',
+                description:
+                    'Not supported on Claude Fable 5.2, Claude Opus 5.6, Claude Sonnet 5.6, Claude Haiku 5.5, Claude Sonnet 5.5, Claude Sonnet 5, Claude Opus 5.5, Claude Opus 5, and Opus 4.7+.',
                 optional: true,
                 additionalParams: true
             },
@@ -111,7 +113,7 @@ class ChatAnthropic_ChatModels implements INode {
                     { label: 'Max', name: 'max' }
                 ],
                 description:
-                    'Tunes intelligence vs. token spend. Only supported on Claude Sonnet 5.5, Claude Sonnet 5, Claude Sonnet 4.6, Claude Opus 5.5, Claude Opus 5, and Claude Opus 4.5+ (ignored on other models). Defaults to "medium" on Opus 5.5 and "high" on other supported models when left unset. Use "xhigh" for the hardest coding/agentic tasks, "low"/"medium" to reduce cost and latency, and "max" for the highest capability with no token-spend constraints. See <a href="https://platform.claude.com/docs/en/build-with-claude/effort" target="_blank">Anthropic docs</a>.',
+                    'Tunes intelligence vs. token spend. Only supported on Claude Fable 5.2, Claude Opus 5.6, Claude Sonnet 5.6, Claude Haiku 5.5, Claude Sonnet 5.5, Claude Sonnet 5, Claude Sonnet 4.6, Claude Opus 5.5, Claude Opus 5, and Claude Opus 4.5+ (ignored on other models). Defaults to "medium" on Opus 5.5, Opus 5.6, Sonnet 5.6, and Haiku 5.5, and "high" on other supported models when left unset. Use "xhigh" for the hardest coding/agentic tasks, "low"/"medium" to reduce cost and latency, and "max" for the highest capability with no token-spend constraints. See <a href="https://platform.claude.com/docs/en/build-with-claude/effort" target="_blank">Anthropic docs</a>.',
                 optional: true,
                 additionalParams: true
             },
@@ -120,7 +122,7 @@ class ChatAnthropic_ChatModels implements INode {
                 name: 'extendedThinking',
                 type: 'boolean',
                 description:
-                    'Turn on to stream Claude internal thinking separately from the answer (SSE event name: llmReasoning). On Sonnet 3.7 through Sonnet 4.6, uses manual extended thinking with Budget Tokens. On Claude Sonnet 5, Opus 5, and Opus 4.7–4.8, uses adaptive thinking with summarized display when on, or disables thinking when off. On Claude Sonnet 5.5, uses adaptive thinking when on, or between_tools (no up-front thinking) when off. On Claude Opus 5.5, thinking is always on — this toggle only controls whether summarized thinking is streamed.',
+                    'Turn on to stream Claude internal thinking separately from the answer (SSE event name: llmReasoning). On Sonnet 3.7 through Sonnet 4.6, uses manual extended thinking with Budget Tokens. On Claude Sonnet 5, Opus 5, Opus 4.7–4.8, and Haiku 5.5, uses adaptive thinking with summarized display when on, or disables thinking when off. On Claude Sonnet 5.5, uses adaptive thinking when on, or between_tools (no up-front thinking) when off. On Claude Fable 5.2, Opus 5.5, Opus 5.6, and Sonnet 5.6, thinking is always on — this toggle only controls whether summarized thinking is streamed.',
                 optional: true,
                 additionalParams: true
             },
@@ -131,7 +133,7 @@ class ChatAnthropic_ChatModels implements INode {
                 step: 1,
                 default: 1024,
                 description:
-                    'Maximum thinking tokens for manual extended thinking (Sonnet 3.7 through Sonnet 4.6). Ignored on Claude Sonnet 5.5, Claude Sonnet 5, and Opus 4.7+, which use adaptive thinking instead. Ignored on Claude Opus 5.5, where thinking is always on and controlled with Effort.',
+                    'Maximum thinking tokens for manual extended thinking (Sonnet 3.7 through Sonnet 4.6). Ignored on Claude Fable 5.2, Claude Haiku 5.5, Claude Sonnet 5.6, Claude Sonnet 5.5, Claude Sonnet 5, and Opus 4.7+, which use adaptive thinking instead. Ignored on Claude Opus 5.5, Opus 5.6, and Sonnet 5.6, where thinking is always on and controlled with Effort.',
                 optional: true,
                 additionalParams: true
             },
@@ -173,7 +175,7 @@ class ChatAnthropic_ChatModels implements INode {
                 type: 'boolean',
                 default: false,
                 description:
-                    'On a classifier refusal, ask the Claude API to retry the same request on the Fallback Model (<code>fallbacks: [{ model }]</code> and beta <code>server-side-fallback-2026-07-01</code>). Applies only to Claude Fable 5, Fable 5.1, Opus 5, Opus 5.5, and Sonnet 5.5. See <a href="https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback#server-side-fallback" target="_blank">Anthropic docs</a>.',
+                    'On a classifier refusal, ask the Claude API to retry the same request on the Fallback Model (<code>fallbacks: [{ model }]</code> and beta <code>server-side-fallback-2026-07-01</code>). Applies only to Claude Fable 5, Fable 5.1, Fable 5.2, Opus 5, Opus 5.5, Opus 5.6, Sonnet 5.5, and Sonnet 5.6. See <a href="https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback#server-side-fallback" target="_blank">Anthropic docs</a>.',
                 optional: true,
                 additionalParams: true
             },

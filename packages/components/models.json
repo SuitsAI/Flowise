@@ -4,6 +4,34 @@
             "name": "awsChatBedrock",
             "models": [
                 {
+                    "label": "anthropic.claude-fable-5-2",
+                    "name": "anthropic.claude-fable-5-2",
+                    "description": "Claude Fable 5.2",
+                    "input_cost": 0.000008,
+                    "output_cost": 0.00004
+                },
+                {
+                    "label": "anthropic.claude-opus-5-6",
+                    "name": "anthropic.claude-opus-5-6",
+                    "description": "Claude Opus 5.6",
+                    "input_cost": 0.000004,
+                    "output_cost": 0.00002
+                },
+                {
+                    "label": "anthropic.claude-sonnet-5-6",
+                    "name": "anthropic.claude-sonnet-5-6",
+                    "description": "Claude Sonnet 5.6",
+                    "input_cost": 0.000002,
+                    "output_cost": 0.00001
+                },
+                {
+                    "label": "anthropic.claude-haiku-5-5",
+                    "name": "anthropic.claude-haiku-5-5",
+                    "description": "Claude Haiku 5.5",
+                    "input_cost": 1e-7,
+                    "output_cost": 5e-7
+                },
+                {
                     "label": "anthropic.claude-opus-5-5",
                     "name": "anthropic.claude-opus-5-5",
                     "description": "Claude Opus 5.5",
@@ -541,6 +569,34 @@
             "name": "chatAnthropic",
             "models": [
                 {
+                    "label": "claude-fable-5-2",
+                    "name": "claude-fable-5-2",
+                    "description": "Claude Fable 5.2",
+                    "input_cost": 0.000008,
+                    "output_cost": 0.00004
+                },
+                {
+                    "label": "claude-opus-5-6",
+                    "name": "claude-opus-5-6",
+                    "description": "Claude Opus 5.6",
+                    "input_cost": 0.000004,
+                    "output_cost": 0.00002
+                },
+                {
+                    "label": "claude-sonnet-5-6",
+                    "name": "claude-sonnet-5-6",
+                    "description": "Claude Sonnet 5.6",
+                    "input_cost": 0.000002,
+                    "output_cost": 0.00001
+                },
+                {
+                    "label": "claude-haiku-5-5",
+                    "name": "claude-haiku-5-5",
+                    "description": "Claude Haiku 5.5",
+                    "input_cost": 1e-7,
+                    "output_cost": 5e-7
+                },
+                {
                     "label": "claude-opus-5-5",
                     "name": "claude-opus-5-5",
                     "description": "Claude Opus 5.5",
@@ -932,6 +988,34 @@
                     "name": "gemini-1.0-pro-vision",
                     "input_cost": 1.25e-7,
                     "output_cost": 3.75e-7
+                },
+                {
+                    "label": "claude-fable-5-2",
+                    "name": "claude-fable-5-2",
+                    "description": "Claude Fable 5.2",
+                    "input_cost": 0.000008,
+                    "output_cost": 0.00004
+                },
+                {
+                    "label": "claude-opus-5-6",
+                    "name": "claude-opus-5-6",
+                    "description": "Claude Opus 5.6",
+                    "input_cost": 0.000004,
+                    "output_cost": 0.00002
+                },
+                {
+                    "label": "claude-sonnet-5-6",
+                    "name": "claude-sonnet-5-6",
+                    "description": "Claude Sonnet 5.6",
+                    "input_cost": 0.000002,
+                    "output_cost": 0.00001
+                },
+                {
+                    "label": "claude-haiku-5-5",
+                    "name": "claude-haiku-5-5",
+                    "description": "Claude Haiku 5.5",
+                    "input_cost": 1e-7,
+                    "output_cost": 5e-7
                 },
                 {
                     "label": "claude-opus-5-5",
