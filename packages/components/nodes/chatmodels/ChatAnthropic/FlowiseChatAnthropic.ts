@@ -419,12 +419,12 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
     }
 
     // Parent methods are protected; wrap them so stored compaction blocks go out verbatim with the beta header.
-    async completionWithRetry(request: any, options: any) {
+    async completionWithRetry(request: any, options: any): Promise<any> {
         const restored = this._restoreCompactionBlocks(request)
         return super.completionWithRetry(restored, this._optionsWithCompactionBeta(restored, options))
     }
 
-    async createStreamWithRetry(request: any, options: any) {
+    async createStreamWithRetry(request: any, options: any): Promise<any> {
         const restored = this._restoreCompactionBlocks(request)
         return super.createStreamWithRetry(restored, this._optionsWithCompactionBeta(restored, options))
     }
