@@ -31,6 +31,15 @@ import { Moderation, checkInputs, streamResponse } from '../../moderation/Modera
 import { formatResponse } from '../../outputparsers/OutputParserHelpers'
 import { addImagesToMessages, llmSupportsVision } from '../../../src/multiModalUtils'
 import { saveArtifactsToConversationFolder } from '../../../src/storageUtils'
+import {
+    COMPACTION_MODEL_TAG,
+    CompactionTracker,
+    compactMemoryIfNeeded,
+    getCompactionModel,
+    isCompactableMemory,
+    modelAcceptsCompactionBlocks,
+    replaceCompactionBlocksWithText
+} from '../../../src/compaction'
 
 class ToolAgent_Agents implements INode {
     label: string
@@ -183,6 +192,11 @@ class ToolAgent_Agents implements INode {
         const loggerHandler = new ConsoleCallbackHandler(options.logger, options?.orgId)
         const callbacks = await additionalCallbacks(nodeData, options)
 
+        const compactionModel = getCompactionModel(resolveChatModel(nodeData.inputs?.model))
+        const compactionTracker = compactionModel && isCompactableMemory(memory) ? new CompactionTracker() : undefined
+        if (compactionTracker) callbacks.push(compactionTracker)
+        else if (compactionModel) options.logger?.warn('[compaction] Enabled on the model, but the connected memory does not support it')
+
         // Add custom streaming handler if detailed streaming is enabled
         let customStreamingHandler = null
 
@@ -331,7 +345,19 @@ class ToolAgent_Agents implements INode {
             ],
             memorySessionId
         )
-        
+
+        if (compactionModel && compactionTracker && isCompactableMemory(memory) && memorySessionId) {
+            // In the background so the reply isn't held up while the summary is written
+            compactMemoryIfNeeded({
+                model: compactionModel,
+                memory,
+                sessionId: memorySessionId,
+                tools: flatten(nodeData.inputs?.tools),
+                systemMessages: compactionTracker.systemMessages,
+                contextTokens: compactionTracker.contextTokens,
+                logger: options.logger
+            }).catch((error) => options.logger?.error(`[compaction] Session ${memorySessionId}: ${error?.message ?? error}`))
+        }
 
         let finalRes: string | ICommonObject = output
 
@@ -456,13 +482,13 @@ const prepareAgent = async (
             agent_scratchpad: (i: { input: string; steps: ToolsAgentStep[] }) => formatToToolMessagesWithImages(i.steps),
             [memoryKey]: async (_: { input: string; steps: ToolsAgentStep[] }) => {
                 const memorySessionId = flowObj?.sessionId || flowObj?.chatId
-                const messages = (await memory.getChatMessages(memorySessionId, true, prependMessages)) as BaseMessage[]
-                return messages ?? []
+                const messages = ((await memory.getChatMessages(memorySessionId, true, prependMessages)) as BaseMessage[]) ?? []
+                return modelAcceptsCompactionBlocks(model) ? messages : replaceCompactionBlocksWithText(messages)
             },
             ...promptVariables
         },
         prompt,
-        modelWithTools,
+        modelWithTools.withConfig({ tags: [COMPACTION_MODEL_TAG] }),
         new ToolCallingAgentOutputParser()
     ])
 

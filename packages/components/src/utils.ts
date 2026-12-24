@@ -19,6 +19,7 @@ import { DocumentLoader } from 'langchain/document_loaders/base'
 import { NodeVM } from '@flowiseai/nodevm'
 import { Sandbox } from '@e2b/code-interpreter'
 import { secureFetch, checkDenyList, secureAxiosRequest } from './httpSecurity'
+import { getCompactionSummary } from './compaction'
 import JSON5 from 'json5'
 import { v4 as uuidv4 } from 'uuid'
 
@@ -979,8 +980,9 @@ export const convertBaseMessagetoIMessage = (messages: BaseMessage[]): IMessage[
                 type: 'userMessage'
             })
         } else if (m._getType() === 'ai') {
+            const summary = getCompactionSummary(m)
             formatmessages.push({
-                message: m.content as string,
+                message: summary !== undefined ? `Summary of the earlier conversation:\n${summary}` : (m.content as string),
                 type: 'apiMessage'
             })
         } else if (m._getType() === 'system') {

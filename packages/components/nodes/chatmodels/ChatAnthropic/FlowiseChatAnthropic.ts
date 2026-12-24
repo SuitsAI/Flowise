@@ -1,10 +1,18 @@
-import { AnthropicInput, ChatAnthropic as LangchainChatAnthropic } from '@langchain/anthropic'
+import { AnthropicInput, ChatAnthropic as LangchainChatAnthropic, convertPromptToAnthropic } from '@langchain/anthropic'
 import { type BaseChatModelParams } from '@langchain/core/language_models/chat_models'
 import { CallbackManagerForLLMRun } from '@langchain/core/callbacks/manager'
-import { type BaseMessage, type MessageContentComplex } from '@langchain/core/messages'
+import { AIMessage, type BaseMessage, type MessageContentComplex } from '@langchain/core/messages'
+import { ChatPromptValue } from '@langchain/core/prompt_values'
 import { type ChatResult, type ChatGenerationChunk } from '@langchain/core/outputs'
 import { IVisionChatModal, IMultiModalOption } from '../../../src'
-import { rejectsSamplingParams, stripSamplingParams, supportsServerSideFallback } from './anthropicModelCompat'
+import { type CompactionBlock, type CompactionResult, type CompactionSettings, isCompactionBlock } from '../../../src/compaction'
+import {
+    COMPACTION_BETA,
+    rejectsSamplingParams,
+    stripSamplingParams,
+    supportsCompaction,
+    supportsServerSideFallback
+} from './anthropicModelCompat'
 
 const DEFAULT_IMAGE_MODEL = 'claude-3-5-haiku-latest'
 const DEFAULT_IMAGE_MAX_TOKEN = 2048
@@ -13,6 +21,26 @@ const CACHE_CONTROL = { type: 'ephemeral' as const, ttl: '5m' as const }
 const CACHE_BOUNDARY_MARKER = '\n---\n'
 /** Anthropic requires non-empty content for all messages (except optional final assistant). Use a single space to avoid 400. */
 const EMPTY_CONTENT_PLACEHOLDER = ' '
+/**
+ * The summarization call's max_tokens covers any thinking plus the summary.
+ * Non-streaming stays under the SDK's 10-minute estimate (~21,333 tokens). xhigh/max effort
+ * needs a longer summary, so those calls stream and allow 64,000 tokens.
+ */
+const COMPACTION_MIN_MAX_TOKENS = 16000
+const COMPACTION_NONSTREAMING_MAX_TOKENS = 21333
+const COMPACTION_STREAMING_MAX_TOKENS = 64000
+const MAX_REMEMBERED_COMPACTION_BLOCKS = 20
+/**
+ * LangChain 0.3 rejects unknown content types, so compaction blocks are rewritten to this text
+ * marker before conversion and restored to the verbatim block on the outbound request.
+ */
+const COMPACTION_PLACEHOLDER_PREFIX = '\u0000flowise-compaction:'
+
+type CompactionRequestOptions = { compaction?: { type: 'summarize'; instructions?: string } }
+
+const NO_TOOLS_COMPACTION_INSTRUCTIONS = `Summarize the conversation so far so it can continue from this summary alone.
+Keep the user's goals, decisions, preferences, names, IDs, file names, links and numbers, the results of tool calls that later turns rely on, and any open request or unfinished task.
+Do not call tools. Respond with the summary text only.`
 
 export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChatModal {
     configuredModel: string
@@ -21,12 +49,19 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
     id: string
     promptCaching: boolean
     automaticConversationCaching: boolean
+    compaction?: CompactionSettings
+    /**
+     * LangChain re-sends a compaction block with only `type` and `content`, but the API needs it
+     * verbatim (signature, encrypted_content, tool_changes). Keyed by summary text.
+     */
+    private rememberedCompactionBlocks = new Map<string, CompactionBlock>()
 
     constructor(
         id: string,
         fields?: Partial<AnthropicInput> & BaseChatModelParams,
         promptCaching?: boolean,
-        automaticConversationCaching?: boolean
+        automaticConversationCaching?: boolean,
+        compaction?: CompactionSettings
     ) {
         // @ts-ignore
         super(fields ?? {})
@@ -35,6 +70,7 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
         this.configuredMaxToken = fields?.maxTokens ?? 2048
         this.promptCaching = promptCaching ?? false
         this.automaticConversationCaching = automaticConversationCaching ?? true
+        this.compaction = compaction
     }
 
     revertToOriginalModel(): void {
@@ -51,6 +87,52 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
             this.modelName = DEFAULT_IMAGE_MODEL
             this.maxTokens = this.configuredMaxToken ? this.configuredMaxToken : DEFAULT_IMAGE_MAX_TOKEN
         }
+    }
+
+    /** Whether this model can read a compaction block in its history. */
+    acceptsCompactionBlocks(): boolean {
+        return supportsCompaction(this.modelName || this.configuredModel)
+    }
+
+    /**
+     * Sends an on-demand compaction request for `messages`. `block` is missing when the API produced
+     * no summary; `stopReason` says why (max_tokens, tool_use, refusal...).
+     * Pass the same system message and tools as the conversation's normal requests.
+     * @see https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand
+     */
+    async compact(messages: BaseMessage[], tools?: unknown[], signal?: AbortSignal): Promise<CompactionResult> {
+        const result = await this._requestCompaction(messages, tools, this.compaction?.instructions, signal)
+        // The model called a tool instead of summarizing: retry once with a prompt that forbids it
+        if (!result.block && result.stopReason === 'tool_use' && !this.compaction?.instructions) {
+            return this._requestCompaction(messages, tools, NO_TOOLS_COMPACTION_INSTRUCTIONS, signal)
+        }
+        return result
+    }
+
+    private async _requestCompaction(
+        messages: BaseMessage[],
+        tools: unknown[] | undefined,
+        instructions: string | undefined,
+        signal?: AbortSignal
+    ): Promise<CompactionResult> {
+        const callOptions: CompactionRequestOptions & { tools?: unknown[]; signal?: AbortSignal } = {
+            compaction: { type: 'summarize', ...(instructions ? { instructions } : {}) },
+            ...(tools?.length ? { tools } : {}),
+            signal
+        }
+        // Straight to _generate: invoke() switches to streaming when a streaming callback is attached
+        const result = await this._generate(messages, callOptions as this['ParsedCallOptions'])
+        const message = result.generations?.[0]?.message
+        const metadata = { ...message?.additional_kwargs, ...message?.response_metadata } as { stop_reason?: string }
+        const stopReason = metadata.stop_reason ?? undefined
+        const content = message?.content
+        if (!Array.isArray(content)) return { stopReason, contentTypes: [typeof content] }
+        const block = content.find(isCompactionBlock)
+        if (!block || typeof block.content !== 'string' || !block.content.trim()) {
+            return { stopReason, contentTypes: content.map((part) => String((part as { type?: unknown })?.type)) }
+        }
+        const { index: _index, ...rest } = block as CompactionBlock & { index?: number }
+        return { block: rest, stopReason }
     }
 
     /**
@@ -114,7 +196,237 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
             }
         }
 
+        const compaction = (options as CompactionRequestOptions | undefined)?.compaction
+        if (compaction) this._applyCompactionRequestParams(params, compaction)
+
         return params
+    }
+
+    /**
+     * Turns the request into an on-demand compaction request. The API rejects stop sequences,
+     * forced tool_choice, structured-output format and context_management alongside `compaction`.
+     * Default calls stay non-streaming. xhigh/max effort streams, because those summaries need
+     * more than the SDK allows on a non-streaming request, and LangChain 0.3 drops compaction
+     * blocks from its own stream parser.
+     */
+    private _applyCompactionRequestParams(
+        params: Record<string, unknown>,
+        compaction: NonNullable<CompactionRequestOptions['compaction']>
+    ): void {
+        params['compaction'] = compaction
+        delete params['context_management']
+        delete params['stop_sequences']
+        const toolChoice = params['tool_choice'] as { type?: string } | undefined
+        if (toolChoice?.type === 'any' || toolChoice?.type === 'tool') delete params['tool_choice']
+        const outputConfig = params['output_config'] as Record<string, unknown> | undefined
+        if (outputConfig?.format) {
+            const { format: _format, ...rest } = outputConfig
+            if (Object.keys(rest).length) params['output_config'] = rest
+            else delete params['output_config']
+        }
+        const effort = (params['output_config'] as { effort?: string } | undefined)?.effort
+        const streamSummary = effort === 'xhigh' || effort === 'max'
+        params['stream'] = streamSummary
+        const maxTokens = typeof params['max_tokens'] === 'number' ? (params['max_tokens'] as number) : COMPACTION_MIN_MAX_TOKENS
+        params['max_tokens'] = streamSummary
+            ? Math.max(maxTokens, COMPACTION_STREAMING_MAX_TOKENS)
+            : Math.min(Math.max(maxTokens, COMPACTION_MIN_MAX_TOKENS), COMPACTION_NONSTREAMING_MAX_TOKENS)
+        const thinking = params['thinking'] as { type?: string; budget_tokens?: number } | undefined
+        if (thinking?.type === 'enabled' && typeof thinking.budget_tokens === 'number') {
+            // budget_tokens must stay below max_tokens, with room left for the summary
+            const budget = Math.max(1024, Math.min(thinking.budget_tokens, (params['max_tokens'] as number) - 4096))
+            params['thinking'] = { ...thinking, budget_tokens: budget }
+        }
+    }
+
+    /**
+     * LangChain 0.3 ignores compaction content_block_start events, so the streamed summary is
+     * assembled here from the raw Anthropic events.
+     */
+    private async _generateCompactionStream(
+        messages: BaseMessage[],
+        params: Record<string, unknown>,
+        options: this['ParsedCallOptions']
+    ): Promise<ChatResult> {
+        const payload = {
+            ...params,
+            ...convertPromptToAnthropic(new ChatPromptValue(messages)),
+            stream: true
+        }
+        const stream = await this.createStreamWithRetry(payload, {
+            headers: options.headers,
+            signal: options.signal
+        })
+        const content: unknown[] = []
+        let stopReason: string | undefined
+        let responseId: string | undefined
+        for await (const event of stream as AsyncIterable<{
+            type?: string
+            content_block?: unknown
+            delta?: { stop_reason?: string }
+            message?: { id?: string }
+        }>) {
+            if (options.signal?.aborted) {
+                ;(stream as { controller?: { abort: () => void } }).controller?.abort()
+                throw new Error('AbortError: User aborted the request.')
+            }
+            if (event.type === 'message_start') responseId = event.message?.id
+            if (event.type === 'content_block_start' && event.content_block) content.push(event.content_block)
+            if (event.type === 'message_delta' && event.delta?.stop_reason) stopReason = event.delta.stop_reason
+        }
+        const message = new AIMessage({
+            content: content as MessageContentComplex[],
+            additional_kwargs: { stop_reason: stopReason },
+            response_metadata: { stop_reason: stopReason },
+            id: responseId
+        })
+        return {
+            generations: [
+                {
+                    text: '',
+                    message
+                }
+            ]
+        }
+    }
+
+    private _rememberCompactionBlocks(messages: BaseMessage[]): void {
+        for (const message of messages) {
+            if (!Array.isArray(message.content)) continue
+            for (const block of message.content) {
+                if (!isCompactionBlock(block) || typeof block.content !== 'string') continue
+                const {
+                    index: _index,
+                    cache_control: _cacheControl,
+                    ...rest
+                } = block as CompactionBlock & {
+                    index?: number
+                    cache_control?: unknown
+                }
+                this.rememberedCompactionBlocks.delete(block.content)
+                this.rememberedCompactionBlocks.set(block.content, rest)
+            }
+        }
+        while (this.rememberedCompactionBlocks.size > MAX_REMEMBERED_COMPACTION_BLOCKS) {
+            const oldest = this.rememberedCompactionBlocks.keys().next().value
+            if (oldest === undefined) break
+            this.rememberedCompactionBlocks.delete(oldest)
+        }
+    }
+
+    /**
+     * LangChain 0.3 throws on unknown content types. Rewrite compaction blocks to a text marker
+     * that conversion will pass through, then restore the verbatim block on the request.
+     */
+    private _rewriteCompactionBlocksForLangchain(messages: BaseMessage[]): BaseMessage[] {
+        let changed = false
+        const rewritten = messages.map((msg) => {
+            if (!Array.isArray(msg.content) || !msg.content.some(isCompactionBlock)) return msg
+            changed = true
+            const content = msg.content.map((block) => {
+                if (!isCompactionBlock(block) || typeof block.content !== 'string') return block
+                const cacheControl = (block as { cache_control?: unknown }).cache_control
+                return {
+                    type: 'text',
+                    text: `${COMPACTION_PLACEHOLDER_PREFIX}${block.content}`,
+                    ...(cacheControl ? { cache_control: cacheControl } : {})
+                } as MessageContentComplex
+            })
+            const clone = msg.constructor
+                ? // @ts-ignore - BaseMessage subclasses accept fields in constructor
+                  new (msg.constructor as any)({ ...msg, content })
+                : msg
+            return clone as BaseMessage
+        })
+        return changed ? rewritten : messages
+    }
+
+    private _isCompactionPlaceholder(block: unknown): block is { type: 'text'; text: string; cache_control?: unknown } {
+        return (
+            typeof block === 'object' &&
+            block !== null &&
+            (block as { type?: unknown }).type === 'text' &&
+            typeof (block as { text?: unknown }).text === 'string' &&
+            ((block as { text: string }).text.startsWith(COMPACTION_PLACEHOLDER_PREFIX) ||
+                (block as { text: string }).text.startsWith(COMPACTION_PLACEHOLDER_PREFIX.slice(1)))
+        )
+    }
+
+    private _summaryFromPlaceholder(text: string): string {
+        if (text.startsWith(COMPACTION_PLACEHOLDER_PREFIX)) return text.slice(COMPACTION_PLACEHOLDER_PREFIX.length)
+        return text.slice(COMPACTION_PLACEHOLDER_PREFIX.length - 1)
+    }
+
+    /** Puts the verbatim compaction blocks back into the formatted request. */
+    private _restoreCompactionBlocks<T extends object>(request: T): T {
+        const messages = (request as { messages?: { content?: unknown }[] }).messages
+        if (!Array.isArray(messages)) return request
+        let carriesBlock = false
+        const restored = messages.map((message) => {
+            if (!Array.isArray(message.content)) return message
+            let changed = false
+            const content = message.content.map((block: unknown) => {
+                const placeholder = this._isCompactionPlaceholder(block)
+                if (!isCompactionBlock(block) && !placeholder) return block
+                carriesBlock = true
+                const summary = placeholder ? this._summaryFromPlaceholder(block.text) : typeof block.content === 'string' ? block.content : undefined
+                const original = summary ? this.rememberedCompactionBlocks.get(summary) : undefined
+                if (!original) {
+                    if (!placeholder) return block
+                    changed = true
+                    return { type: 'compaction', content: summary }
+                }
+                changed = true
+                const cacheControl = (block as { cache_control?: unknown }).cache_control
+                return { ...original, ...(cacheControl ? { cache_control: cacheControl } : {}) }
+            })
+            return changed ? { ...message, content } : message
+        })
+        if (!carriesBlock) return request
+        const { betas: _betas, ...rest } = request as T & { betas?: unknown }
+        return { ...rest, messages: restored } as T
+    }
+
+    private _requestCarriesCompaction(request: { compaction?: unknown; messages?: { content?: unknown }[] }): boolean {
+        if (request?.compaction) return true
+        const messages = request?.messages
+        if (!Array.isArray(messages)) return false
+        return messages.some(
+            (message) =>
+                Array.isArray(message.content) &&
+                message.content.some((block) => isCompactionBlock(block) || this._isCompactionPlaceholder(block))
+        )
+    }
+
+    private _optionsWithCompactionBeta<T extends { headers?: Record<string, unknown> } | undefined>(request: object, options: T): T {
+        if (!this._requestCarriesCompaction(request as { compaction?: unknown; messages?: { content?: unknown }[] })) return options
+        const optionHeaders = (options?.headers ?? {}) as Record<string, unknown>
+        const defaultHeaders = ((this as unknown as { clientOptions?: { defaultHeaders?: Record<string, unknown> } }).clientOptions
+            ?.defaultHeaders ?? {}) as Record<string, unknown>
+        const existing = String(optionHeaders['anthropic-beta'] ?? defaultHeaders['anthropic-beta'] ?? '')
+        const values = existing
+            .split(',')
+            .map((value) => value.trim())
+            .filter(Boolean)
+        if (!values.includes(COMPACTION_BETA)) values.push(COMPACTION_BETA)
+        return {
+            ...(options ?? {}),
+            headers: {
+                ...optionHeaders,
+                'anthropic-beta': values.join(',')
+            }
+        } as unknown as T
+    }
+
+    // Parent methods are protected; wrap them so stored compaction blocks go out verbatim with the beta header.
+    async completionWithRetry(request: any, options: any) {
+        const restored = this._restoreCompactionBlocks(request)
+        return super.completionWithRetry(restored, this._optionsWithCompactionBeta(restored, options))
+    }
+
+    async createStreamWithRetry(request: any, options: any) {
+        const restored = this._restoreCompactionBlocks(request)
+        return super.createStreamWithRetry(restored, this._optionsWithCompactionBeta(restored, options))
     }
 
     /**
@@ -136,7 +448,17 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
         options: this['ParsedCallOptions'],
         runManager?: CallbackManagerForLLMRun
     ): Promise<ChatResult> {
-        const messagesToSend = this.promptCaching ? this._injectCacheControl(messages) : messages
+        this._rememberCompactionBlocks(messages)
+        const messagesToSend = this._rewriteCompactionBlocksForLangchain(
+            this.promptCaching ? this._injectCacheControl(messages) : messages
+        )
+        const compaction = (options as CompactionRequestOptions | undefined)?.compaction
+        if (compaction) {
+            const params = this.invocationParams(options)
+            if (params['stream']) {
+                return this._generateCompactionStream(messagesToSend, params, options)
+            }
+        }
         const result = await super._generate(messagesToSend, options, runManager)
         this._stripFallbackBlocks(result)
         if (this.promptCaching) {
@@ -155,11 +477,12 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
         options: this['ParsedCallOptions'],
         runManager?: CallbackManagerForLLMRun
     ): AsyncGenerator<ChatGenerationChunk> {
+        this._rememberCompactionBlocks(messages)
         if (!this.promptCaching) {
-            yield* super._streamResponseChunks(messages, options, runManager)
+            yield* super._streamResponseChunks(this._rewriteCompactionBlocksForLangchain(messages), options, runManager)
             return
         }
-        const modifiedMessages = this._injectCacheControl(messages)
+        const modifiedMessages = this._rewriteCompactionBlocksForLangchain(this._injectCacheControl(messages))
         yield* super._streamResponseChunks(modifiedMessages, options, runManager)
     }
 
