@@ -5,6 +5,7 @@ import { type BaseMessage, type MessageContentComplex } from '@langchain/core/me
 import { type ChatResult, type ChatGenerationChunk } from '@langchain/core/outputs'
 import { IVisionChatModal, IMultiModalOption } from '../../../src'
 import { rejectsSamplingParams, stripSamplingParams, supportsServerSideFallback } from './anthropicModelCompat'
+import { dedupeStreamUsage } from './anthropicUsage'
 
 const DEFAULT_IMAGE_MODEL = 'claude-3-5-haiku-latest'
 const DEFAULT_IMAGE_MAX_TOKEN = 2048
@@ -155,12 +156,8 @@ export class ChatAnthropic extends LangchainChatAnthropic implements IVisionChat
         options: this['ParsedCallOptions'],
         runManager?: CallbackManagerForLLMRun
     ): AsyncGenerator<ChatGenerationChunk> {
-        if (!this.promptCaching) {
-            yield* super._streamResponseChunks(messages, options, runManager)
-            return
-        }
-        const modifiedMessages = this._injectCacheControl(messages)
-        yield* super._streamResponseChunks(modifiedMessages, options, runManager)
+        const messagesToSend = this.promptCaching ? this._injectCacheControl(messages) : messages
+        yield* dedupeStreamUsage(super._streamResponseChunks(messagesToSend, options, runManager))
     }
 
     /**
